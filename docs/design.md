@@ -135,3 +135,29 @@ Returning "denied" would make the client retry forever.
 
 **Decision.** `Limiter` raises `ValueError` when `cost` exceeds the smallest
 rate's limit, or is not a positive integer.
+
+## D11. Python algorithms are the reference, Lua scripts are checked against them
+
+**Context.** Every algorithm exists twice: in Python (memory backend) and in
+Lua (Redis). Two implementations of the same arithmetic drift apart sooner or
+later: a `<` instead of `<=`, a different rounding.
+
+**Decision.** The Lua code mirrors the Python code line by line, and a
+property-based *parity* test sends identical random traffic through both
+backends and requires identical decisions. To make Redis deterministic for that
+test, `RedisBackend` accepts an optional `clock` that replaces server time.
+It is documented as test-only; production always uses `TIME` (D5).
+
+**Consequences.** Deliberately introducing an off-by-one into a script makes
+the parity test fail with a minimal counterexample within seconds.
+
+## D12. One script per algorithm, shared driver
+
+**Context.** The all-or-nothing logic, time source and reply format are the
+same for every algorithm; only the transition differs.
+
+**Decision.** Each `<algorithm>.lua` defines a local `evaluate()`, and
+`_main.lua` holds the shared driver. They are concatenated once at script
+registration. Floats travel as `%.17g` strings both ways, because Redis
+truncates Lua numbers to integers in replies and Lua's default formatting keeps
+only 14 digits.

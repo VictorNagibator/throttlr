@@ -120,15 +120,32 @@ async def send_login_code(email: str) -> None: ...
 asyncio.run(main())
 ```
 
+Share limits between processes and hosts with Redis (`pip install "throttlr[redis]"`):
+
+```python
+from throttlr import Limiter
+from throttlr.backends import RedisBackend
+
+backend = RedisBackend.from_url("redis://localhost:6379/0")
+limiter = Limiter(backend)  # same API as above
+```
+
+Every call is exactly one round-trip: a Lua script evaluates all rates of a
+compound limit and commits them all-or-nothing inside Redis, using the server's
+clock so that clock skew between hosts cannot inflate anyone's quota. Tested
+against Redis 6.2, 7, 8 and Valkey 8.
+
 Pick an algorithm with `Limiter(algorithm=FixedWindow())`. Every algorithm is
 covered by property-based tests that check its mathematical upper bound on
-admitted traffic for thousands of random request patterns.
+admitted traffic for thousands of random request patterns, and the Redis
+scripts are checked against the Python reference implementation on random
+traffic (a *parity* test), so the two can never silently diverge.
 
 ## Roadmap
 
 - [x] **0. Foundation**: project layout, CI, strict typing, `Rate`, `Clock`, result model
 - [x] **1. MVP**: `Limiter` with atomic compound limits, in-memory backend, fixed window + token bucket, decorator
-- [ ] **2. Redis**: Lua-based backend, server-side time, concurrency tests
+- [x] **2. Redis**: Lua-based backend, server-side time, concurrency and parity tests
 - [ ] **3. FastAPI**: dependency + middleware, `RateLimit-*` headers → **v0.1.0 on PyPI**
 - [ ] **4. Production features**: GCRA, sliding windows, reservations, shadow mode, failure policy
 - [ ] **5. Quality**: property-based invariants, benchmarks vs. other libraries, docs site
@@ -143,7 +160,7 @@ Requires [uv](https://docs.astral.sh/uv/).
 ```bash
 uv sync                      # create .venv and install all dev dependencies
 uv run pre-commit install    # lint + format on every commit
-uv run pytest --cov          # tests with coverage (threshold: 90%)
+uv run pytest --cov          # tests with coverage (threshold: 90%); Redis tests need Docker
 uv run mypy                  # strict type checking
 uv run ruff check . && uv run ruff format --check .
 ```
