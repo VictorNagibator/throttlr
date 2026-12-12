@@ -221,3 +221,16 @@ class TestDecorator:
     def test_validates_rates_at_decoration_time(self, limiter: Limiter) -> None:
         with pytest.raises(RateParseError):
             limiter.limit("oops")
+
+
+class TestBindingRate:
+    async def test_single_rate_is_reported(self, limiter: Limiter) -> None:
+        result = await limiter.hit("u", "5/minute")
+        assert result.rate == Rate(5, 60)
+
+    async def test_compound_reports_the_binding_rate(self, limiter: Limiter) -> None:
+        allowed = await limiter.hit("u", "100/second; 3/minute")
+        assert allowed.rate == Rate(3, 60)
+        await limiter.hit("u", "1/second; 100/minute")
+        denied = await limiter.hit("u", "1/second; 100/minute")
+        assert denied.rate == Rate(1, 1)

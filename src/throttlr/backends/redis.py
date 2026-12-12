@@ -214,6 +214,7 @@ class RedisBackend:
             remaining=int(remaining),
             reset_after=float(reset_after),
             retry_after=float(retry_after),
+            rate=check.rate,
         )
 
     def __repr__(self) -> str:
