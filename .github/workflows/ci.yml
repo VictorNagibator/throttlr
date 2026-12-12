@@ -46,12 +46,36 @@ jobs:
       - run: uv sync --locked
       - name: pytest
         run: uv run pytest --cov --cov-report=xml
+        env:
+          # Integration tests start Redis in Docker (available on GitHub
+          # runners) and must fail, not skip, if that does not work.
+          THROTTLR_REQUIRE_REDIS: "1"
       - name: Upload coverage
         if: matrix.python-version == '3.13'
         uses: actions/upload-artifact@v7
         with:
           name: coverage
           path: coverage.xml
+
+  redis-compat:
+    name: Redis compatibility (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["redis:6.2-alpine", "redis:8-alpine", "valkey/valkey:8-alpine"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          python-version: "3.13"
+      - run: uv sync --locked
+      - name: Integration tests
+        run: uv run pytest tests/integration -m integration
+        env:
+          THROTTLR_REQUIRE_REDIS: "1"
+          THROTTLR_REDIS_IMAGE: ${{ matrix.image }}
 
   build:
     name: Build distribution
