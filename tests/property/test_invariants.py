@@ -21,6 +21,7 @@ from throttlr import (
     ManualClock,
     MemoryBackend,
     Rate,
+    SlidingWindow,
     TokenBucket,
 )
 
@@ -54,17 +55,34 @@ def admitted(limiter: Limiter, clock: ManualClock, steps: Steps) -> Steps:
     return asyncio.run(replay())
 
 
+@pytest.mark.parametrize("algorithm", [FixedWindow(), SlidingWindow()], ids=lambda a: a.name)
 @settings(max_examples=300)
-@given(traffic)
-def test_fixed_window_never_exceeds_limit_per_window(steps: Steps) -> None:
+@given(steps=traffic)
+def test_windowed_never_exceed_limit_per_window(algorithm: Algorithm, steps: Steps) -> None:
+    # The sliding estimate is never below the current window's counter, so a
+    # sliding window is at least as strict as a fixed one on aligned windows.
     clock = ManualClock()
-    accepted = admitted(Limiter(MemoryBackend(clock=clock), FixedWindow()), clock, steps)
+    accepted = admitted(Limiter(MemoryBackend(clock=clock), algorithm), clock, steps)
 
     per_window: dict[int, int] = {}
     for at, cost in accepted:
         window = math.floor(at / PERIOD)
         per_window[window] = per_window.get(window, 0) + cost
     assert all(total <= LIMIT for total in per_window.values())
+
+
+@settings(max_examples=300)
+@given(traffic)
+def test_sliding_window_bounds_any_interval(steps: Steps) -> None:
+    # The approximation's worst case: any interval of one period (not just
+    # aligned windows) sees at most twice the limit. In exact arithmetic it is
+    # strictly less; the EPSILON tolerance makes "at most" the honest claim.
+    clock = ManualClock()
+    accepted = admitted(Limiter(MemoryBackend(clock=clock), SlidingWindow()), clock, steps)
+
+    for i, (start, _) in enumerate(accepted):
+        total = sum(cost for at, cost in accepted[i:] if at < start + PERIOD)
+        assert total <= 2 * LIMIT
 
 
 @pytest.mark.parametrize("algorithm", [TokenBucket(), GCRA()], ids=lambda a: a.name)
@@ -114,7 +132,9 @@ def test_gcra_is_equivalent_to_token_bucket(steps: Steps) -> None:
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("algorithm", [FixedWindow(), TokenBucket(), GCRA()], ids=lambda a: a.name)
+@pytest.mark.parametrize(
+    "algorithm", [FixedWindow(), SlidingWindow(), TokenBucket(), GCRA()], ids=lambda a: a.name
+)
 @settings(max_examples=200)
 @given(steps=traffic)
 def test_retry_after_is_honest(algorithm: Algorithm, steps: Steps) -> None:

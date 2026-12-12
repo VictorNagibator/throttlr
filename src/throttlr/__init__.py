@@ -5,7 +5,7 @@ The public API is re-exported here, so user code only ever needs
 implementation detail and may change without notice.
 """
 
-from throttlr.algorithms import GCRA, Algorithm, FixedWindow, TokenBucket
+from throttlr.algorithms import GCRA, Algorithm, FixedWindow, SlidingWindow, TokenBucket
 from throttlr.backends import Backend, MemoryBackend
 from throttlr.clock import Clock, ManualClock, MonotonicClock
 from throttlr.exceptions import BackendError, RateLimitExceeded, RateParseError, ThrottlrError
@@ -32,6 +32,7 @@ __all__ = [
     "RateLimitResult",
     "RateParseError",
     "RateSpec",
+    "SlidingWindow",
     "ThrottlrError",
     "TokenBucket",
     "__version__",

@@ -3,7 +3,15 @@
 import pytest
 
 from throttlr import Rate
-from throttlr.algorithms import GCRA, Algorithm, Decision, FixedWindow, State, TokenBucket
+from throttlr.algorithms import (
+    GCRA,
+    Algorithm,
+    Decision,
+    FixedWindow,
+    SlidingWindow,
+    State,
+    TokenBucket,
+)
 
 
 def run(algorithm: Algorithm, rate: Rate, hits: list[tuple[float, int]]) -> list[Decision]:
@@ -18,7 +26,7 @@ def run(algorithm: Algorithm, rate: Rate, hits: list[tuple[float, int]]) -> list
     return decisions
 
 
-@pytest.mark.parametrize("algorithm", [FixedWindow(), TokenBucket(), GCRA()])
+@pytest.mark.parametrize("algorithm", [FixedWindow(), SlidingWindow(), TokenBucket(), GCRA()])
 def test_satisfies_protocol(algorithm: Algorithm) -> None:
     assert isinstance(algorithm, Algorithm)
     assert algorithm.name
@@ -165,7 +173,55 @@ class TestGCRA:
             assert g.reset_after == pytest.approx(b.reset_after)
 
 
+class TestSlidingWindow:
+    rate = Rate(3, 10)
+
+    def test_admits_up_to_limit_then_denies(self) -> None:
+        decisions = run(SlidingWindow(), self.rate, [(1, 1)] * 4)
+        assert [d.allowed for d in decisions] == [True, True, True, False]
+        assert [d.remaining for d in decisions] == [2, 1, 0, 0]
+
+    def test_blocks_the_fixed_window_boundary_burst(self) -> None:
+        # FixedWindow admits both of these (see TestFixedWindow).
+        first, second = run(SlidingWindow(), self.rate, [(9.99, 3), (10.01, 3)])
+        assert first.allowed
+        assert not second.allowed
+        # The previous window must slide out completely to fit 3 again.
+        assert second.retry_after == pytest.approx(9.99)
+
+    def test_previous_window_is_weighted_by_overlap(self) -> None:
+        # At t=17 the sliding window still covers 30% of window 0.
+        _, decision = run(SlidingWindow(), self.rate, [(5, 3), (17, 1)])
+        assert decision.allowed
+        assert decision.remaining == 1  # floor(3 - 0.9 - 1)
+        assert decision.state == (1.0, 1.0, 3.0)
+        assert decision.reset_after == pytest.approx(13)
+        assert decision.ttl == decision.reset_after
+
+    def test_retry_after_waits_for_previous_window_to_slide_out(self) -> None:
+        _, denied = run(SlidingWindow(), self.rate, [(5, 3), (12, 1)])
+        assert not denied.allowed
+        assert denied.retry_after == pytest.approx(10 / 3 - 2)
+        assert denied.reset_after == pytest.approx(8)  # only the previous window counts
+        assert denied.remaining == 0
+
+    def test_retry_after_waits_for_next_window_when_current_is_full(self) -> None:
+        algorithm = SlidingWindow()
+        first = algorithm.evaluate(None, self.rate, 3, 1.0)
+        denied = algorithm.evaluate(first.state, self.rate, 1, 2.0)
+        assert not denied.allowed
+        assert denied.retry_after == pytest.approx(8 + 10 / 3)
+        assert denied.reset_after == pytest.approx(18)
+        assert algorithm.evaluate(first.state, self.rate, 1, 2.0 + denied.retry_after).allowed
+
+    def test_state_older_than_previous_window_is_ignored(self) -> None:
+        decision = SlidingWindow().evaluate((0.0, 3.0, 3.0), self.rate, 3, 25.0)
+        assert decision.allowed
+        assert decision.state == (2.0, 3.0, 0.0)
+
+
 def test_reprs() -> None:
     assert repr(FixedWindow()) == "FixedWindow()"
     assert repr(TokenBucket()) == "TokenBucket()"
     assert repr(GCRA()) == "GCRA()"
+    assert repr(SlidingWindow()) == "SlidingWindow()"
