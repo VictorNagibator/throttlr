@@ -28,7 +28,7 @@ CI runs the same commands on Python 3.10–3.14.
 ```
 
 Types: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `build`, `ci`, `chore`.
-Scopes in use: `core`, `memory`, `redis`, `fastapi`, `algorithms`.
+Scopes in use: `core`, `memory`, `redis`, `fastapi`, `starlette`, `algorithms`.
 Breaking changes: add `!` after the type and a `BREAKING CHANGE:` footer.
 
 Examples:

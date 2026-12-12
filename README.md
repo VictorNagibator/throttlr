@@ -59,19 +59,6 @@ async with limiter.reserve("team:7", tokens, cost=4_000) as reservation:
 shadow = Limiter(backend=..., shadow=True)
 ```
 
-FastAPI integration:
-
-```python
-from fastapi import Depends, FastAPI
-from throttlr.integrations.fastapi import RateLimit, by_ip
-
-app = FastAPI()
-
-
-@app.get("/search", dependencies=[Depends(RateLimit(limiter, "30/minute", key=by_ip))])
-async def search(q: str) -> list[str]: ...
-```
-
 Testing your own code:
 
 ```python
@@ -135,6 +122,61 @@ compound limit and commits them all-or-nothing inside Redis, using the server's
 clock so that clock skew between hosts cannot inflate anyone's quota. Tested
 against Redis 6.2, 7, 8 and Valkey 8.
 
+### FastAPI and Starlette
+
+`pip install "throttlr[fastapi]"`. Per-route limits are dependencies; a global
+limit is a pure ASGI middleware (safe for streaming responses):
+
+```python
+from fastapi import Depends, FastAPI
+from throttlr import Limiter, RateLimitResult
+from throttlr.integrations.fastapi import RateLimit, by_header
+from throttlr.integrations.starlette import RateLimitMiddleware
+
+app = FastAPI()
+limiter = Limiter()
+
+# Global safety net for every route, except health checks.
+app.add_middleware(
+    RateLimitMiddleware,
+    limiter=limiter,
+    rates="300/minute",
+    exempt=lambda request: request.url.path == "/health",
+)
+
+
+# Per route, per client IP (the default key).
+@app.get("/search", dependencies=[Depends(RateLimit(limiter, "30/minute"))])
+async def search(q: str) -> list[str]: ...
+
+
+# Compound limit per API key; the endpoint receives the decision.
+@app.post("/v1/generate")
+async def generate(
+    quota: RateLimitResult = Depends(
+        RateLimit(limiter, "10/minute; 1000/day", key=by_header("X-API-Key"))
+    ),
+) -> dict[str, int]:
+    return {"remaining": quota.remaining}
+```
+
+Responses carry the IETF draft headers, naming every policy and the binding one;
+denied requests get `429` with `Retry-After`:
+
+```http
+HTTP/1.1 429 Too Many Requests
+RateLimit-Policy: "10/m";q=10;w=60, "1000/d";q=1000;w=86400
+RateLimit: "10/m";r=0;t=42
+Retry-After: 42
+```
+
+Details that matter in production: API keys are hashed before they become
+storage keys, `by_ip` documents why `X-Forwarded-For` is not trusted, per-route
+counters use the path *template* (`/users/{id}`), and the key and cost can be
+computed from the request, e.g. to charge by requested LLM tokens. Legacy
+`X-RateLimit-*` headers are one option away. A complete runnable service is in
+[examples/fastapi_app.py](examples/fastapi_app.py).
+
 Pick an algorithm with `Limiter(algorithm=FixedWindow())`. Every algorithm is
 covered by property-based tests that check its mathematical upper bound on
 admitted traffic for thousands of random request patterns, and the Redis
@@ -146,7 +188,8 @@ traffic (a *parity* test), so the two can never silently diverge.
 - [x] **0. Foundation**: project layout, CI, strict typing, `Rate`, `Clock`, result model
 - [x] **1. MVP**: `Limiter` with atomic compound limits, in-memory backend, fixed window + token bucket, decorator
 - [x] **2. Redis**: Lua-based backend, server-side time, concurrency and parity tests
-- [ ] **3. FastAPI**: dependency + middleware, `RateLimit-*` headers → **v0.1.0 on PyPI**
+- [x] **3. FastAPI**: dependency + ASGI middleware, IETF `RateLimit` headers
+- [ ] **v0.1.0 on PyPI**
 - [ ] **4. Production features**: GCRA, sliding windows, reservations, shadow mode, failure policy
 - [ ] **5. Quality**: property-based invariants, benchmarks vs. other libraries, docs site
 - [ ] **6. Extras**: metrics hooks, local deny-cache, Redis Cluster support

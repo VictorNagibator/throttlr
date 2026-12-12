@@ -8,6 +8,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- FastAPI integration: `Depends(RateLimit(limiter, "10/minute; 1000/day"))` with
+  per-route counters keyed by path template, sync or async key and cost functions,
+  and `429 Too Many Requests` on denial. The dependency returns the decision.
+- `RateLimitMiddleware`: pure ASGI middleware for a global limit with exemptions;
+  does not overwrite headers set by a more specific route limit.
+- Key functions `by_ip` and `by_header` (values are hashed, API keys never reach storage).
+- `throttlr.headers.rate_limit_headers`: IETF `RateLimit` / `RateLimit-Policy` fields,
+  legacy `X-RateLimit-*`, and `Retry-After`; durations are rounded up.
+- `RateLimitResult.rate`: the binding rate of a decision.
+- `starlette` extra (alias of `fastapi`) and a runnable example app.
 - `RedisBackend` (`throttlr[redis]` extra): one Lua script per algorithm evaluates all
   rates of a request and commits them all-or-nothing in a single round-trip, using
   Redis server time. Survives script cache flushes, works with `decode_responses=True`,
