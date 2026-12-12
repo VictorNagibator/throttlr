@@ -1,0 +1,90 @@
+"""Property-based tests: guarantees that must hold for *any* traffic pattern.
+
+Hypothesis generates random sequences of (time step, cost) pairs, runs them
+through a real Limiter with a ManualClock, and checks each algorithm's
+mathematical upper bound on admitted cost. When a property fails, Hypothesis
+shrinks the input to a minimal counterexample.
+"""
+
+import asyncio
+import math
+
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from throttlr import FixedWindow, Limiter, ManualClock, MemoryBackend, Rate, TokenBucket
+
+LIMIT, PERIOD = 5, 10.0
+RATE = Rate(LIMIT, PERIOD)
+
+# Random traffic: gaps between requests from 0 (simultaneous) to 1.5 periods.
+traffic = st.lists(
+    st.tuples(
+        st.floats(min_value=0, max_value=PERIOD * 1.5, allow_nan=False),
+        st.integers(min_value=1, max_value=LIMIT),
+    ),
+    max_size=60,
+)
+
+
+Steps = list[tuple[float, int]]
+
+
+def admitted(limiter: Limiter, clock: ManualClock, steps: Steps) -> Steps:
+    """Replay traffic and return (time, cost) of every admitted request."""
+
+    async def replay() -> Steps:
+        accepted = []
+        for gap, cost in steps:
+            clock.advance(gap)
+            if (await limiter.hit("k", RATE, cost=cost)).allowed:
+                accepted.append((clock.now(), cost))
+        return accepted
+
+    return asyncio.run(replay())
+
+
+@settings(max_examples=300)
+@given(traffic)
+def test_fixed_window_never_exceeds_limit_per_window(steps: list[tuple[float, int]]) -> None:
+    clock = ManualClock()
+    accepted = admitted(Limiter(MemoryBackend(clock=clock), FixedWindow()), clock, steps)
+
+    per_window: dict[int, int] = {}
+    for at, cost in accepted:
+        window = math.floor(at / PERIOD)
+        per_window[window] = per_window.get(window, 0) + cost
+    assert all(total <= LIMIT for total in per_window.values())
+
+
+@settings(max_examples=300)
+@given(traffic)
+def test_token_bucket_respects_burst_plus_refill_bound(steps: list[tuple[float, int]]) -> None:
+    # Over any interval [t1, t2] a token bucket admits at most
+    # capacity + (t2 - t1) * refill_rate.
+    clock = ManualClock()
+    accepted = admitted(Limiter(MemoryBackend(clock=clock), TokenBucket()), clock, steps)
+
+    for i, (start, _) in enumerate(accepted):
+        total = 0
+        for end, cost in accepted[i:]:
+            total += cost
+            assert total <= LIMIT + (end - start) * LIMIT / PERIOD + 1e-6
+
+
+@settings(max_examples=200)
+@given(traffic)
+def test_retry_after_is_honest(steps: list[tuple[float, int]]) -> None:
+    # Waiting exactly retry_after must be enough for the same request to pass.
+    clock = ManualClock()
+    limiter = Limiter(MemoryBackend(clock=clock), TokenBucket())
+
+    async def scenario() -> None:
+        for gap, cost in steps:
+            clock.advance(gap)
+            result = await limiter.hit("k", RATE, cost=cost)
+            if not result.allowed:
+                clock.advance(result.retry_after)
+                assert (await limiter.hit("k", RATE, cost=cost)).allowed
+
+    asyncio.run(scenario())
