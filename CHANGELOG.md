@@ -8,6 +8,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Reservations for costs known only after the work, such as LLM tokens:
+  `async with limiter.reserve(key, rates, cost=estimate) as r: ... await r.commit(actual)`.
+  The correction is atomic across all rates, extra cost is charged into debt, refunds go
+  back into the window that was charged, and `cancel()` refunds everything.
+- `Algorithm.adjust()` and `Backend.adjust()`, implemented for all five algorithms in
+  Python and Lua; the parity test now mixes refunds and extra charges into its traffic.
+- The example app gains a `/v1/chat` endpoint that reserves `max_tokens` and commits
+  the tokens actually used.
 - `GCRA`, `SlidingWindow` (counter approximation) and `SlidingLog` (exact) algorithms,
   each with a Redis Lua script checked by the parity test. GCRA stores a single number
   per key and makes the same decisions as the token bucket, which a property test verifies.
@@ -49,5 +57,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- `Backend.apply()` returns an `Outcome` with the results and the backend time of the
+  evaluation, which reservations hand back to refund into the right window.
 - `RedisBackend` counts server time from 2025-01-01 UTC instead of the Unix epoch,
   keeping about 30 times more sub-second precision in doubles.

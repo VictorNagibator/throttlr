@@ -14,6 +14,7 @@ Then try:
     curl -i localhost:8000/search?q=cats                      # per-route limit
     curl -i -H "X-API-Key: demo" localhost:8000/v1/generate   # compound limit
     curl -i "localhost:8000/v1/complete?max_tokens=4000"      # token budget
+    curl -i "localhost:8000/v1/chat?max_tokens=4000"          # reservation
 """
 
 from __future__ import annotations
@@ -22,10 +23,11 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 
-from throttlr import Limiter, RateLimitResult
+from throttlr import Limiter, RateLimitExceeded, RateLimitResult
 from throttlr.backends import Backend, MemoryBackend
+from throttlr.headers import rate_limit_headers
 from throttlr.integrations.fastapi import RateLimit, by_header
 from throttlr.integrations.starlette import RateLimitMiddleware
 
@@ -96,3 +98,23 @@ def requested_tokens(request: Request) -> int:
 async def complete(max_tokens: int = 256) -> dict[str, int]:
     """Complete a prompt within a budget of 100k tokens per minute per client."""
     return {"tokens_reserved": max_tokens}
+
+
+# --- 5. A reservation: charge an estimate, then the tokens actually used ---------
+async def fake_llm(max_tokens: int) -> int:
+    """Stand-in for an LLM call; returns the tokens it really used."""
+    return max_tokens // 4
+
+
+@app.get("/v1/chat")
+async def chat(request: Request, response: Response, max_tokens: int = 256) -> dict[str, int]:
+    """Charge ``max_tokens`` up front, then refund what the model did not use."""
+    client = request.client.host if request.client else "unknown"
+    try:
+        async with limiter.reserve(f"chat:{client}", "100000/minute", cost=max_tokens) as r:
+            used = await fake_llm(max_tokens)
+            quota = await r.commit(used)
+    except RateLimitExceeded as exc:
+        raise HTTPException(429, headers=rate_limit_headers(exc.result)) from exc
+    response.headers.update(rate_limit_headers(quota))
+    return {"tokens_used": used, "remaining": quota.remaining}
