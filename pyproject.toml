@@ -141,7 +141,13 @@ asyncio_default_fixture_loop_scope = "function"
 markers = [
     "integration: tests that need real external services (e.g. Redis)",
 ]
-filterwarnings = ["error"] # a warning in our code is a bug waiting to happen
+filterwarnings = [
+    "error", # a warning in our code is a bug waiting to happen
+    # Third-party noise we cannot fix, ignored by exact message so that any new
+    # warning still fails the suite. FastAPI 0.162 (the last release that
+    # supports Python 3.10) triggers this one on import.
+    "ignore:The opentelemetry._logs module is deprecated:DeprecationWarning",
+]
 
 [tool.coverage.run]
 source = ["throttlr"]
