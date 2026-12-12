@@ -113,3 +113,25 @@ announce quota (limit, remaining, reset).
 **Decision.** `RateLimitResult` has exactly the fields needed to produce those
 headers and `Retry-After`, with validated invariants (`remaining >= 0`, an
 allowed result has `retry_after == 0`).
+
+## D9. Algorithm state is a flat tuple of floats
+
+**Context.** Each algorithm needs a little state (a counter and a window, a
+token count and a timestamp). Per-algorithm state classes would make the
+backend protocol generic and complicate serialisation.
+
+**Decision.** State is `tuple[float, ...]` and each algorithm documents its
+layout. Fixed window stores the window *index* (a whole number) rather than its
+start time, so equality checks are exact despite float arithmetic. Float
+comparisons in token arithmetic use a tolerance of `1e-9`.
+
+**Consequences.** The same layout maps directly onto Redis values, so the Lua
+scripts and the Python reference implementations stay easy to compare.
+
+## D10. Impossible costs are programming errors
+
+**Context.** A request with `cost` greater than the limit can never be admitted.
+Returning "denied" would make the client retry forever.
+
+**Decision.** `Limiter` raises `ValueError` when `cost` exceeds the smallest
+rate's limit, or is not a positive integer.

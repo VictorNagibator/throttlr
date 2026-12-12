@@ -8,6 +8,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `Limiter` with `hit()`, `enforce()` and the `@limit` decorator. Several rates can be
+  passed at once and are checked atomically: either all of them are charged or none.
+- Weighted requests via `cost=` (e.g. LLM tokens); a cost that could never pass is
+  rejected with `ValueError` instead of being silently denied forever.
+- `FixedWindow` and `TokenBucket` algorithms as pure state transitions behind the
+  `Algorithm` protocol.
+- `MemoryBackend`: thread- and asyncio-safe, with lazy and periodic expiry.
+- Storage keys use Redis Cluster hash tags (`prefix:{key}:algorithm:rate`) from day one.
+- Property-based tests for algorithm upper bounds and `retry_after` honesty; doctests.
 - `Rate` value object with a human-friendly parser (`"10/s"`, `"100 per 5 minutes"`)
   and compound definitions (`Rate.parse_many("10/s; 1000/day")`).
 - `Clock` protocol with `MonotonicClock` and `ManualClock` for deterministic tests.
