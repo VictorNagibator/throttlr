@@ -35,6 +35,7 @@ __all__ = ["RedisBackend"]
 # so a script can never be run against state written by another algorithm.
 _SCRIPTS = {
     "fixed_window": "fixed_window.lua",
+    "gcra": "gcra.lua",
     "token_bucket": "token_bucket.lua",
 }
 

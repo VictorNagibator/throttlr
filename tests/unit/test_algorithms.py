@@ -3,7 +3,7 @@
 import pytest
 
 from throttlr import Rate
-from throttlr.algorithms import Algorithm, Decision, FixedWindow, State, TokenBucket
+from throttlr.algorithms import GCRA, Algorithm, Decision, FixedWindow, State, TokenBucket
 
 
 def run(algorithm: Algorithm, rate: Rate, hits: list[tuple[float, int]]) -> list[Decision]:
@@ -18,7 +18,7 @@ def run(algorithm: Algorithm, rate: Rate, hits: list[tuple[float, int]]) -> list
     return decisions
 
 
-@pytest.mark.parametrize("algorithm", [FixedWindow(), TokenBucket()])
+@pytest.mark.parametrize("algorithm", [FixedWindow(), TokenBucket(), GCRA()])
 def test_satisfies_protocol(algorithm: Algorithm) -> None:
     assert isinstance(algorithm, Algorithm)
     assert algorithm.name
@@ -107,6 +107,65 @@ class TestTokenBucket:
         assert decision.allowed
 
 
+class TestGCRA:
+    rate = Rate(4, 2)  # burst of 4, one request every 0.5 s
+
+    def test_allows_burst_then_steady_rate(self) -> None:
+        decisions = run(GCRA(), self.rate, [(0, 1)] * 5 + [(0.5, 1), (0.5, 1)])
+        assert [d.allowed for d in decisions] == [True] * 4 + [False, True, False]
+        assert [d.remaining for d in decisions[:4]] == [3, 2, 1, 0]
+
+    def test_state_is_a_single_timestamp(self) -> None:
+        (decision,) = run(GCRA(), self.rate, [(10, 3)])
+        # Three requests of debt, paid off at 0.5 s each.
+        assert decision.state == (11.5,)
+        assert decision.reset_after == pytest.approx(1.5)
+        assert decision.ttl == decision.reset_after
+
+    def test_retry_after_is_exact(self) -> None:
+        algorithm = GCRA()
+        first = algorithm.evaluate(None, self.rate, 4, 0.0)
+        denied = algorithm.evaluate(first.state, self.rate, 3, 0.1)
+        assert not denied.allowed
+        assert denied.retry_after == pytest.approx(1.4)
+        assert denied.reset_after == pytest.approx(1.9)
+        assert algorithm.evaluate(first.state, self.rate, 3, 0.1 + denied.retry_after).allowed
+
+    def test_idle_time_is_not_banked(self) -> None:
+        decisions = run(GCRA(), self.rate, [(0, 1), (1000, 4), (1000, 1)])
+        assert [d.allowed for d in decisions] == [True, True, False]
+
+    def test_denial_does_not_move_the_tat(self) -> None:
+        algorithm = GCRA()
+        denied = algorithm.evaluate((12.0,), self.rate, 1, 10.0)
+        assert not denied.allowed
+        assert denied.state == (12.0,)
+
+    def test_float_noise_does_not_cause_false_denials(self) -> None:
+        # Same scenario as the token bucket test: the debt converts to
+        # 7.0000000000000009 tokens spent instead of 7.
+        now = 0.7 - 0.4
+        decision = GCRA().evaluate((1.0,), Rate(10, 1), 3, now)
+        assert decision.allowed
+        assert decision.remaining == 0
+
+    @pytest.mark.parametrize(
+        "hits",
+        [
+            [(0, 4), (0.3, 1), (0.6, 2), (2.0, 4)],
+            [(0, 1), (0.1, 1), (0.2, 1), (0.25, 3), (5, 2)],
+        ],
+    )
+    def test_matches_token_bucket(self, hits: list[tuple[float, int]]) -> None:
+        gcra = run(GCRA(), self.rate, hits)
+        bucket = run(TokenBucket(), self.rate, hits)
+        for g, b in zip(gcra, bucket, strict=True):
+            assert (g.allowed, g.remaining) == (b.allowed, b.remaining)
+            assert g.retry_after == pytest.approx(b.retry_after)
+            assert g.reset_after == pytest.approx(b.reset_after)
+
+
 def test_reprs() -> None:
     assert repr(FixedWindow()) == "FixedWindow()"
     assert repr(TokenBucket()) == "TokenBucket()"
+    assert repr(GCRA()) == "GCRA()"

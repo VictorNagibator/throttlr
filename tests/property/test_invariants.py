@@ -9,10 +9,20 @@ shrinks the input to a minimal counterexample.
 import asyncio
 import math
 
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from throttlr import FixedWindow, Limiter, ManualClock, MemoryBackend, Rate, TokenBucket
+from throttlr import (
+    GCRA,
+    Algorithm,
+    FixedWindow,
+    Limiter,
+    ManualClock,
+    MemoryBackend,
+    Rate,
+    TokenBucket,
+)
 
 LIMIT, PERIOD = 5, 10.0
 RATE = Rate(LIMIT, PERIOD)
@@ -46,7 +56,7 @@ def admitted(limiter: Limiter, clock: ManualClock, steps: Steps) -> Steps:
 
 @settings(max_examples=300)
 @given(traffic)
-def test_fixed_window_never_exceeds_limit_per_window(steps: list[tuple[float, int]]) -> None:
+def test_fixed_window_never_exceeds_limit_per_window(steps: Steps) -> None:
     clock = ManualClock()
     accepted = admitted(Limiter(MemoryBackend(clock=clock), FixedWindow()), clock, steps)
 
@@ -57,13 +67,14 @@ def test_fixed_window_never_exceeds_limit_per_window(steps: list[tuple[float, in
     assert all(total <= LIMIT for total in per_window.values())
 
 
+@pytest.mark.parametrize("algorithm", [TokenBucket(), GCRA()], ids=lambda a: a.name)
 @settings(max_examples=300)
-@given(traffic)
-def test_token_bucket_respects_burst_plus_refill_bound(steps: list[tuple[float, int]]) -> None:
-    # Over any interval [t1, t2] a token bucket admits at most
-    # capacity + (t2 - t1) * refill_rate.
+@given(steps=traffic)
+def test_burst_plus_refill_bound(algorithm: Algorithm, steps: Steps) -> None:
+    # Over any interval [t1, t2] a token bucket (and GCRA, its single-number
+    # equivalent) admits at most capacity + (t2 - t1) * refill_rate.
     clock = ManualClock()
-    accepted = admitted(Limiter(MemoryBackend(clock=clock), TokenBucket()), clock, steps)
+    accepted = admitted(Limiter(MemoryBackend(clock=clock), algorithm), clock, steps)
 
     for i, (start, _) in enumerate(accepted):
         total = 0
@@ -72,12 +83,44 @@ def test_token_bucket_respects_burst_plus_refill_bound(steps: list[tuple[float, 
             assert total <= LIMIT + (end - start) * LIMIT / PERIOD + 1e-6
 
 
+# Gaps that are multiples of 1/64 s: exactly representable, so two algorithms
+# that are equal in exact arithmetic cannot drift apart through rounding.
+dyadic_traffic = st.lists(
+    st.tuples(
+        st.integers(min_value=0, max_value=int(PERIOD * 1.5 * 64)).map(lambda n: n / 64),
+        st.integers(min_value=1, max_value=LIMIT),
+    ),
+    max_size=60,
+)
+
+
+@settings(max_examples=300)
+@given(dyadic_traffic)
+def test_gcra_is_equivalent_to_token_bucket(steps: Steps) -> None:
+    clock_a, clock_b = ManualClock(), ManualClock()
+    gcra = Limiter(MemoryBackend(clock=clock_a), GCRA())
+    bucket = Limiter(MemoryBackend(clock=clock_b), TokenBucket())
+
+    async def scenario() -> None:
+        for gap, cost in steps:
+            clock_a.advance(gap)
+            clock_b.advance(gap)
+            a = await gcra.hit("k", RATE, cost=cost)
+            b = await bucket.hit("k", RATE, cost=cost)
+            assert (a.allowed, a.remaining) == (b.allowed, b.remaining)
+            assert a.retry_after == pytest.approx(b.retry_after, abs=1e-9)
+            assert a.reset_after == pytest.approx(b.reset_after, abs=1e-9)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("algorithm", [FixedWindow(), TokenBucket(), GCRA()], ids=lambda a: a.name)
 @settings(max_examples=200)
-@given(traffic)
-def test_retry_after_is_honest(steps: list[tuple[float, int]]) -> None:
+@given(steps=traffic)
+def test_retry_after_is_honest(algorithm: Algorithm, steps: Steps) -> None:
     # Waiting exactly retry_after must be enough for the same request to pass.
     clock = ManualClock()
-    limiter = Limiter(MemoryBackend(clock=clock), TokenBucket())
+    limiter = Limiter(MemoryBackend(clock=clock), algorithm)
 
     async def scenario() -> None:
         for gap, cost in steps:
