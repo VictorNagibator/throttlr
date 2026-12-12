@@ -122,6 +122,47 @@ compound limit and commits them all-or-nothing inside Redis, using the server's
 clock so that clock skew between hosts cannot inflate anyone's quota. Tested
 against Redis 6.2, 7, 8 and Valkey 8.
 
+### Reservations: limit by a cost you only know afterwards
+
+An LLM call should count against a tokens-per-minute budget, but the token
+count is only in the response. Charging afterwards lets concurrent requests
+overshoot the budget; charging the estimate is never accurate. Reserve the
+estimate, then commit the real cost:
+
+```python
+import asyncio
+from throttlr import Limiter
+
+limiter = Limiter()
+
+
+async def call_llm(prompt: str) -> int:
+    return 1_200  # stand-in: tokens the model actually used
+
+
+async def main() -> None:
+    async with limiter.reserve("team:7", "200000/minute", cost=4_000) as reservation:
+        # Concurrent requests already see the 4000 tokens as taken.
+        used = await call_llm("Summarise this document")
+        quota = await reservation.commit(used)  # refunds the 2800 unused tokens
+    print(quota.remaining)  # 198800
+
+
+asyncio.run(main())
+```
+
+The correction is atomic across all rates of a compound limit. Using more
+than estimated is charged on top and never refused (the work is done), so
+the client simply waits longer next time. A reservation that is never
+committed, because the handler crashed, keeps its estimate; `cancel()`
+refunds it when nothing was consumed. `async with` raises
+`RateLimitExceeded` on denial, while `await limiter.reserve(...)` returns a
+reservation to inspect.
+
+Refunds go back where the cost was charged: windowed algorithms and the
+sliding log never let a late refund inflate a later window. Property tests
+replay reservations with late, out-of-order commits to check this.
+
 ### FastAPI and Starlette
 
 `pip install "throttlr[fastapi]"`. Per-route limits are dependencies; a global
@@ -205,7 +246,7 @@ two can never silently diverge.
 - [x] **3. FastAPI**: dependency + ASGI middleware, IETF `RateLimit` headers
 - [ ] **4. Production features**
   - [x] GCRA, sliding window counter, sliding log
-  - [ ] reservations for unknown cost
+  - [x] reservations for unknown cost
   - [ ] shadow mode
   - [ ] failure policy with a circuit breaker
 - [ ] **5. Quality**: benchmarks vs. other libraries, docs site

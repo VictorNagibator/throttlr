@@ -73,9 +73,28 @@ front (so concurrent requests see it immediately), and `commit(actual)` later
 applies the signed difference. A reservation that is never committed (e.g. the
 handler crashed) keeps the estimate: the safe default.
 
-**Consequences.** Algorithms must support *negative* cost (refunds). This
-works naturally for token bucket and GCRA. For windowed algorithms the refund
-applies to the window the reservation was made in.
+**Consequences.** Every algorithm implements `adjust(state, rate, delta, now,
+charged_at)` next to `evaluate`, in Python and in Lua, and backends apply it
+atomically across all rates and always commit:
+
+* An extra charge is never refused (the work is done). It may put the quota
+  in debt, so `remaining` is clamped at zero everywhere.
+* Windowed algorithms refund only into the window that was charged; a refund
+  for a window that is over is dropped. The sliding log takes the refund off
+  the entry logged at `charged_at`. These are exact: the state ends up as if
+  the actual cost had been charged.
+* `charged_at` must be in the backend's own time (Redis server time), so
+  `Backend.apply` returns it alongside the results (`Outcome.now`).
+
+Token bucket and GCRA trade exactness for constant state. A refund returns
+tokens even if the refill would have topped the bucket up in the meantime,
+so after an idle stretch a client can burst by up to the refunded amount
+over capacity. The sustained rate is never exceeded, and a property test
+checks the precise bound (plain-hit bound plus refunds committed in the
+interval). Exact refunds would need the bucket's level history since every
+open reservation, which is O(limit) state for the default algorithm, and a
+conservative refund (minus the refill since the charge) would swallow most
+refunds under load, which is exactly when they matter.
 
 ## D5. Server-side time for distributed backends
 
