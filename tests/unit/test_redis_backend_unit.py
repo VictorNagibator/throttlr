@@ -16,6 +16,11 @@ class CustomAlgorithm:
     def evaluate(self, state: State | None, rate: Rate, cost: int, now: float) -> Decision:
         raise NotImplementedError
 
+    def adjust(
+        self, state: State | None, rate: Rate, delta: int, now: float, charged_at: float
+    ) -> Decision:
+        raise NotImplementedError
+
 
 def unreachable_client() -> Redis:
     # Port 1 is reserved and closed: connecting fails immediately.

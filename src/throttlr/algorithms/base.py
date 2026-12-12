@@ -104,3 +104,31 @@ class Algorithm(Protocol):
             The decision, including the state to store on commit.
         """
         ...
+
+    def adjust(
+        self, state: State | None, rate: Rate, delta: int, now: float, charged_at: float
+    ) -> Decision:
+        """Correct an earlier charge by ``delta``, unconditionally.
+
+        Used by reservations once the real cost is known:
+
+        * ``delta > 0`` charges extra. The work has already happened, so it
+          cannot be refused: the quota may go into debt, and later requests
+          wait until it is paid off.
+        * ``delta < 0`` refunds. A refund never raises the quota above full,
+          and for windowed algorithms it only goes back into the window the
+          cost was charged to; a refund for a window that is over is dropped,
+          because giving it to a later window would let that window overshoot.
+
+        Args:
+            state: Currently stored state, or ``None``.
+            rate: The rate the original charge was made against.
+            delta: Signed cost correction.
+            now: Current time, from the backend's clock.
+            charged_at: Backend time of the original charge.
+
+        Returns:
+            A decision with ``allowed=True`` that describes the quota after
+            the adjustment. Backends store its state unconditionally.
+        """
+        ...

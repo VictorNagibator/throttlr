@@ -56,12 +56,40 @@ class FixedWindow:
                 ttl=reset_after,
             )
 
-        # Denied: since cost <= limit, the request will fit once the window rolls over.
+        # Denied: since cost <= limit, the request will fit once the window
+        # rolls over. A reservation that charged extra can push `used` past
+        # the limit, hence the clamp.
         return Decision(
             allowed=False,
-            remaining=int(rate.limit - used),
+            remaining=max(0, int(rate.limit - used)),
             reset_after=reset_after,
             retry_after=reset_after,
+            state=(window, used),
+            ttl=reset_after,
+        )
+
+    def adjust(
+        self, state: State | None, rate: Rate, delta: int, now: float, charged_at: float
+    ) -> Decision:
+        """Charge extra to the current window, or refund into the charged one.
+
+        An extra charge goes to the window the work finished in, which may be
+        a later one than the original charge: the cost is real either way.
+        """
+        window = float(math.floor(now / rate.period))
+        used = state[1] if state is not None and state[0] == window else 0.0
+        if delta >= 0:
+            used += delta
+        elif math.floor(charged_at / rate.period) == window:
+            used = max(0.0, used + delta)
+        # Otherwise: a refund for a window that is over. Nothing to give back.
+
+        reset_after = max(0.0, (window + 1) * rate.period - now)
+        return Decision(
+            allowed=True,
+            remaining=max(0, int(rate.limit - used)),
+            reset_after=reset_after,
+            retry_after=0.0,
             state=(window, used),
             ttl=reset_after,
         )

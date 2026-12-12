@@ -73,12 +73,37 @@ class GCRA:
 
         return Decision(
             allowed=False,
-            remaining=math.floor(tokens + EPSILON),
+            # A reservation that charged extra can push the TAT more than one
+            # period ahead, i.e. into debt.
+            remaining=max(0, math.floor(tokens + EPSILON)),
             reset_after=debt,
             # Time for the debt to shrink until `cost` fits: the same formula
             # as a token bucket waiting for its missing tokens.
             retry_after=(cost - tokens) * interval,
             state=(tat,),
+            ttl=debt,
+        )
+
+    def adjust(
+        self, state: State | None, rate: Rate, delta: int, now: float, charged_at: float
+    ) -> Decision:
+        """Move the TAT by ``delta`` emission intervals, never into the past.
+
+        The token bucket's adjustment in GCRA terms: a refund is capped at
+        "no debt" (TAT = now) like tokens are capped at capacity, and an extra
+        charge may push the TAT beyond one period ahead (debt).
+        """
+        interval = rate.emission_interval
+        tat = now if state is None else max(state[0], now)
+        new_tat = max(now, tat + delta * interval)
+        debt = new_tat - now
+        tokens = rate.limit - debt / interval
+        return Decision(
+            allowed=True,
+            remaining=max(0, math.floor(tokens + EPSILON)),
+            reset_after=debt,
+            retry_after=0.0,
+            state=(new_tat,),
             ttl=debt,
         )
 
