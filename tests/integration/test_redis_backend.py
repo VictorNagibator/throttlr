@@ -4,12 +4,12 @@ import pytest
 from redis.asyncio import Redis
 
 from throttlr import Limiter, ManualClock, Rate
-from throttlr.algorithms import GCRA, Algorithm, FixedWindow, TokenBucket
+from throttlr.algorithms import GCRA, Algorithm, FixedWindow, SlidingWindow, TokenBucket
 from throttlr.backends import Backend, Check, RedisBackend
 
 pytestmark = pytest.mark.integration
 
-ALGORITHMS = [FixedWindow(), TokenBucket(), GCRA()]
+ALGORITHMS = [FixedWindow(), SlidingWindow(), TokenBucket(), GCRA()]
 
 
 @pytest.fixture
@@ -58,7 +58,10 @@ async def test_keys_get_an_expiry(
 ) -> None:
     await backend.apply(algorithm, [Check("k", Rate(5, 60))], 1)
     ttl_ms = await redis_client.pttl("k")
-    assert 0 < ttl_ms <= 60_000
+    # A sliding window keeps the counter for one extra window, until it has
+    # slid out completely; every other algorithm is done within one period.
+    periods = 2 if isinstance(algorithm, SlidingWindow) else 1
+    assert 0 < ttl_ms <= periods * 60_000
 
 
 async def test_denied_first_request_creates_no_key(
