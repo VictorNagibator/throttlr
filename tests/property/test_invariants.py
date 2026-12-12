@@ -173,3 +173,100 @@ def test_retry_after_is_honest(algorithm: Algorithm, steps: Steps) -> None:
                 assert (await limiter.hit("k", RATE, cost=cost)).allowed
 
     asyncio.run(scenario())
+
+
+# Reservations: (gap, estimate, actual, commit the oldest open reservation now?).
+# Actual costs never exceed the estimate here: an extra charge is debt the
+# caller is allowed to run up, so it is outside the bounds below by design.
+reservation_traffic = st.lists(
+    st.tuples(
+        st.floats(min_value=0, max_value=PERIOD * 1.5, allow_nan=False),
+        st.integers(min_value=1, max_value=LIMIT),
+        st.integers(min_value=0, max_value=LIMIT),
+        st.booleans(),
+    ),
+    max_size=40,
+)
+
+
+Events = list[tuple[float, int]]
+
+
+def consumed_with_reservations(
+    algorithm: Algorithm, steps: list[tuple[float, int, int, bool]]
+) -> tuple[Events, Events]:
+    """Replay reservations.
+
+    Returns (reserve time, actual cost) of the admitted reservations and
+    (commit time, refunded amount) of the commits.
+    """
+    clock = ManualClock()
+    limiter = Limiter(MemoryBackend(clock=clock), algorithm)
+
+    async def replay() -> tuple[Events, Events]:
+        consumed: Events = []
+        refunds: Events = []
+        open_reservations = []
+        for gap, estimate, actual, commit_now in steps:
+            clock.advance(gap)
+            reservation = await limiter.reserve("k", RATE, cost=estimate)
+            if reservation.allowed:
+                real = min(actual, estimate)
+                open_reservations.append((reservation, real))
+                consumed.append((clock.now(), real))
+            # Commits arrive late and out of step with new reservations.
+            if commit_now and open_reservations:
+                oldest, real = open_reservations.pop(0)
+                await oldest.commit(real)
+                refunds.append((clock.now(), oldest.estimate - real))
+        return consumed, refunds
+
+    return asyncio.run(replay())
+
+
+@pytest.mark.parametrize("algorithm", [TokenBucket(), GCRA()], ids=lambda a: a.name)
+@settings(max_examples=300)
+@given(steps=reservation_traffic)
+def test_refunds_are_bounded_for_buckets(
+    algorithm: Algorithm, steps: list[tuple[float, int, int, bool]]
+) -> None:
+    # A bucket never holds more than its capacity, and in [s, e] it only gains
+    # the refill plus the refunds committed in [s, e]. So real consumption is
+    # bounded by the plain-hit bound plus those refunds: a late refund can
+    # raise a burst by at most its own amount, and never the sustained rate.
+    # (Exactness would need the bucket's level history; see docs/design.md D4.)
+    consumed, refunds = consumed_with_reservations(algorithm, steps)
+    for i, (start, _) in enumerate(consumed):
+        total = 0
+        for end, cost in consumed[i:]:
+            total += cost
+            refunded = sum(amount for at, amount in refunds if start <= at <= end)
+            assert total <= LIMIT + (end - start) * LIMIT / PERIOD + refunded + 1e-6
+
+
+@pytest.mark.parametrize("algorithm", [FixedWindow(), SlidingWindow()], ids=lambda a: a.name)
+@settings(max_examples=300)
+@given(steps=reservation_traffic)
+def test_refunds_never_create_quota_for_windows(
+    algorithm: Algorithm, steps: list[tuple[float, int, int, bool]]
+) -> None:
+    # Exact: a refund only goes back into the window it was charged to, so
+    # the counters end up as if the actual cost had been charged.
+    consumed, _ = consumed_with_reservations(algorithm, steps)
+    per_window: dict[int, int] = {}
+    for at, cost in consumed:
+        window = math.floor(at / PERIOD)
+        per_window[window] = per_window.get(window, 0) + cost
+    assert all(total <= LIMIT for total in per_window.values())
+
+
+@settings(max_examples=300)
+@given(steps=reservation_traffic)
+def test_refunds_never_create_quota_for_sliding_logs(
+    steps: list[tuple[float, int, int, bool]],
+) -> None:
+    # Exact: a refund comes off the entry that was charged.
+    consumed, _ = consumed_with_reservations(SlidingLog(), steps)
+    for i, (start, _) in enumerate(consumed):
+        total = sum(cost for at, cost in consumed[i:] if at - start < PERIOD - 1e-6)
+        assert total <= LIMIT
