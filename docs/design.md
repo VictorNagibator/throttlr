@@ -1,0 +1,115 @@
+# Design notes
+
+This document records *why* throttlr is built the way it is. Each decision is
+short, ADR-style: context → decision → consequences. New significant decisions
+get appended here in the same PR that implements them.
+
+## Goals
+
+1. **Correct under concurrency.** No check-then-act races, ever. A limit of N
+   lets through at most N, even with 1000 parallel requests across 10 hosts.
+2. **Production-honest.** Backends fail, clocks drift, limits need tuning. The
+   library has explicit answers for each of these instead of leaving them to
+   the user.
+3. **Pleasant to use and to test.** Small typed API, deterministic tests.
+
+## Non-goals
+
+- Being a full API gateway (auth, quotas billing, dashboards).
+- Supporting every storage backend. In-memory and Redis cover the vast
+  majority of deployments; the backend protocol stays open for others.
+- Python < 3.10.
+
+---
+
+## D1. Async-first, zero required dependencies
+
+**Context.** Modern Python web services (FastAPI, Starlette, Litestar, aiohttp)
+are async. A sync-first library forces those users onto thread pools or a
+second, less tested code path.
+
+**Decision.** The primary API is `async`. The core package depends on nothing;
+Redis and framework integrations are optional extras (`throttlr[redis]`,
+`throttlr[fastapi]`).
+
+**Consequences.** Tiny install footprint and no dependency conflicts. A sync
+facade may be added later as a thin wrapper, never as a parallel implementation.
+
+## D2. Algorithms and backends are separate, connected by protocols
+
+**Context.** "N algorithms × M backends" is a classic combinatorial trap.
+
+**Decision.** An *algorithm* describes the state transition (what is stored,
+how a hit changes it). A *backend* executes that transition atomically: with a
+lock-free single-threaded step in memory, with a Lua script in Redis. Both are
+`typing.Protocol`s, so third parties can plug in without inheriting from us.
+
+**Consequences.** Every algorithm gets a pure-Python reference implementation
+that the property-based tests compare the Redis version against.
+
+## D3. Atomic compound limits
+
+**Context.** Real policies are compound: "10/second *and* 1000/day". Checking
+the rates sequentially has two flaws: (a) a request denied by the second rate
+has already consumed capacity of the first; (b) concurrent requests can
+interleave between the checks.
+
+**Decision.** `Limiter.hit()` accepts several rates. The backend evaluates all
+of them first and commits all of them only if every one allows the request, in
+one atomic step (one Lua script, one round-trip).
+
+**Consequences.** Slightly more complex scripts. All keys of a compound check
+must live in one Redis Cluster slot, which is solved with hash tags
+(`{user:42}:1s`, `{user:42}:1d`).
+
+## D4. Reservations for unknown cost
+
+**Context.** LLM APIs are priced and limited by tokens, and the exact count is
+only known after the response arrives. Charging an estimate is inaccurate;
+charging afterwards lets a burst of concurrent requests overshoot the limit.
+
+**Decision.** `reserve(key, rate, cost=estimate)` charges the estimate up
+front (so concurrent requests see it immediately), and `commit(actual)` later
+applies the signed difference. A reservation that is never committed (e.g. the
+handler crashed) keeps the estimate: the safe default.
+
+**Consequences.** Algorithms must support *negative* cost (refunds). This
+works naturally for token bucket and GCRA. For windowed algorithms the refund
+applies to the window the reservation was made in.
+
+## D5. Server-side time for distributed backends
+
+**Context.** If every app host passes its own `time.time()` to Redis, a host
+whose clock runs 30 seconds behind effectively gets a bigger quota.
+
+**Decision.** Redis scripts read time with the `TIME` command. In-memory
+backends use an injectable `Clock` (monotonic by default, `ManualClock` in tests).
+
+## D6. Explicit failure policy
+
+**Context.** When Redis is unreachable, there is no universally right answer:
+a login endpoint should fail closed (deny), a public catalogue should fail open
+(allow).
+
+**Decision.** `on_backend_error="allow" | "deny" | "raise"` is a required
+decision at the limiter level (default: `"raise"`, so nobody gets a silent
+behaviour they did not choose). A circuit breaker stops hammering a dead
+backend and probes it periodically.
+
+## D7. Shadow mode
+
+**Context.** Introducing a limit on a live system is risky: you don't know how
+many legitimate users you will block.
+
+**Decision.** `Limiter(shadow=True)` runs the full algorithm, records the
+would-be decision in `RateLimitResult` (`shadow=True`, `allowed` is the real
+verdict), emits metrics, but never blocks.
+
+## D8. Results mirror the IETF RateLimit headers
+
+**Context.** The IETF `RateLimit` header fields draft standardises how servers
+announce quota (limit, remaining, reset).
+
+**Decision.** `RateLimitResult` has exactly the fields needed to produce those
+headers and `Retry-After`, with validated invariants (`remaining >= 0`, an
+allowed result has `retry_after == 0`).
