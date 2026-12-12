@@ -1,0 +1,151 @@
+# =============================================================================
+# Project metadata (PEP 621)
+# =============================================================================
+[project]
+name = "throttlr"
+dynamic = ["version"] # read from src/throttlr/__init__.py, see [tool.hatch.version]
+description = "Async-first, distributed rate limiting with atomic compound limits, cost reservations and shadow mode."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Viktor Donskoi" }]
+requires-python = ">=3.10"
+keywords = ["rate-limit", "rate-limiting", "throttling", "redis", "fastapi", "asyncio", "gcra", "llm"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Framework :: AsyncIO",
+    "Framework :: FastAPI",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Internet :: WWW/HTTP",
+    "Topic :: Software Development :: Libraries",
+    "Typing :: Typed",
+]
+# The core has zero runtime dependencies on purpose: backends and framework
+# integrations are opt-in extras, so `pip install throttlr` stays tiny.
+dependencies = []
+
+[project.optional-dependencies]
+redis = ["redis>=5.0"]
+fastapi = ["starlette>=0.40"]
+
+[project.urls]
+Homepage = "https://github.com/VictorNagibator/throttlr"
+Repository = "https://github.com/VictorNagibator/throttlr"
+Issues = "https://github.com/VictorNagibator/throttlr/issues"
+Changelog = "https://github.com/VictorNagibator/throttlr/blob/main/CHANGELOG.md"
+
+# =============================================================================
+# Development dependencies (PEP 735 dependency groups, used by `uv sync`)
+# =============================================================================
+[dependency-groups]
+dev = [
+    { include-group = "lint" },
+    { include-group = "test" },
+]
+lint = [
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "pre-commit>=4.0",
+]
+test = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "pytest-cov>=6.0",
+    "hypothesis>=6.120",
+]
+
+# =============================================================================
+# Build backend
+# =============================================================================
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/throttlr/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/throttlr"]
+
+# =============================================================================
+# Ruff: linter + formatter
+# =============================================================================
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",  # pycodestyle
+    "F",       # pyflakes
+    "I",       # isort
+    "UP",      # pyupgrade: keep syntax modern for the minimum Python version
+    "B",       # flake8-bugbear: likely bugs and design problems
+    "SIM",     # flake8-simplify
+    "C4",      # flake8-comprehensions
+    "PT",      # flake8-pytest-style
+    "RUF",     # ruff-specific rules
+    "D",       # pydocstyle: every public object must be documented
+    "ANN",     # flake8-annotations: no untyped public code
+    "ASYNC",   # flake8-async: blocking calls inside coroutines etc.
+    "PERF",    # perflint
+    "TID",     # flake8-tidy-imports
+]
+ignore = [
+    "D105", # magic methods (__str__, __repr__...) are self-explanatory
+    "D107", # __init__ is documented in the class docstring instead
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+# Tests document themselves through their names; docstrings there are noise.
+"tests/**" = ["D", "ANN"]
+
+# =============================================================================
+# mypy: strict mode, the library ships `py.typed`
+# =============================================================================
+[tool.mypy]
+python_version = "3.10"
+strict = true
+warn_unreachable = true
+files = ["src", "tests"]
+
+# =============================================================================
+# pytest + coverage
+# =============================================================================
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "integration: tests that need real external services (e.g. Redis)",
+]
+filterwarnings = ["error"] # a warning in our code is a bug waiting to happen
+
+[tool.coverage.run]
+source = ["throttlr"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+skip_covered = true
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "@overload",
+    "raise NotImplementedError",
+    "\\.\\.\\.",
+]
