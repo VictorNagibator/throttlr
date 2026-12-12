@@ -19,12 +19,20 @@
 -- retry_after. The last two are strings: Redis truncates Lua numbers to
 -- integers in replies, and sub-second precision matters here.
 
+-- Server time is counted from 2025-01-01T00:00:00Z instead of the Unix epoch.
+-- Times are doubles, and their precision shrinks as they grow: at ~1.7e9 s
+-- (Unix time today) one ulp is ~2.4e-7 s, at ~6e7 s (this epoch, end of 2026)
+-- it is ~7.5e-9 s. That matters for GCRA, whose state is an absolute time
+-- that every request adds to. The epoch is a midnight, so windows of a
+-- divisor of a day still start at midnight UTC.
+local EPOCH = 1735689600
+
 local now
 if ARGV[2] == '' then
   -- Server time: every application host sees the same clock, so a host
   -- with a skewed clock cannot get a bigger quota.
   local t = redis.call('TIME')
-  now = tonumber(t[1]) + tonumber(t[2]) / 1000000
+  now = (tonumber(t[1]) - EPOCH) + tonumber(t[2]) / 1000000
 else
   now = tonumber(ARGV[2])
 end
