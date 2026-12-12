@@ -126,7 +126,7 @@ convention = "google"
 python_version = "3.10"
 strict = true
 warn_unreachable = true
-files = ["src", "tests"]
+files = ["src", "tests", "examples"]
 
 # =============================================================================
 # pytest + coverage
@@ -134,6 +134,7 @@ files = ["src", "tests"]
 [tool.pytest.ini_options]
 minversion = "8.0"
 testpaths = ["tests", "src"]
+pythonpath = ["."] # lets tests import the examples package
 addopts = ["-ra", "--strict-markers", "--strict-config", "--doctest-modules"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
