@@ -271,6 +271,134 @@ class TestSlidingLog:
         assert decision.state == (8.0, 1.0, 12.0, 2.0)
 
 
+ALL_ALGORITHMS = [FixedWindow(), SlidingWindow(), SlidingLog(), TokenBucket(), GCRA()]
+
+
+@pytest.mark.parametrize("algorithm", ALL_ALGORITHMS, ids=lambda a: a.name)
+class TestAdjust:
+    """Behaviour every algorithm's adjust() shares; specifics are tested below."""
+
+    rate = Rate(4, 10)
+
+    def test_full_refund_restores_the_quota(self, algorithm: Algorithm) -> None:
+        charged = algorithm.evaluate(None, self.rate, 3, 1.0)
+        refunded = algorithm.adjust(charged.state, self.rate, -3, 1.0, charged_at=1.0)
+        assert refunded.allowed
+        assert refunded.remaining == 4
+        assert algorithm.evaluate(refunded.state, self.rate, 4, 1.0).allowed
+
+    def test_partial_refund(self, algorithm: Algorithm) -> None:
+        charged = algorithm.evaluate(None, self.rate, 3, 1.0)
+        refunded = algorithm.adjust(charged.state, self.rate, -2, 1.0, charged_at=1.0)
+        assert refunded.remaining == 3
+
+    def test_refund_never_exceeds_a_full_quota(self, algorithm: Algorithm) -> None:
+        refunded = algorithm.adjust(None, self.rate, -10, 1.0, charged_at=1.0)
+        assert refunded.remaining == 4
+        # A full burst still passes, and nothing beyond it.
+        burst = algorithm.evaluate(refunded.state, self.rate, 4, 1.0)
+        assert burst.allowed
+        assert not algorithm.evaluate(burst.state, self.rate, 1, 1.0).allowed
+
+    def test_extra_charge_puts_the_quota_in_debt(self, algorithm: Algorithm) -> None:
+        charged = algorithm.evaluate(None, self.rate, 4, 1.0)
+        extra = algorithm.adjust(charged.state, self.rate, 4, 1.0, charged_at=1.0)
+        assert extra.allowed
+        assert extra.remaining == 0
+        assert extra.reset_after > 0
+        assert extra.ttl == extra.reset_after
+
+        denied = algorithm.evaluate(extra.state, self.rate, 1, 1.0)
+        assert not denied.allowed
+        assert denied.remaining == 0
+        # The debt is paid off by the time retry_after says so.
+        later = 1.0 + denied.retry_after
+        assert algorithm.evaluate(extra.state, self.rate, 1, later).allowed
+
+    def test_zero_delta_changes_nothing(self, algorithm: Algorithm) -> None:
+        charged = algorithm.evaluate(None, self.rate, 1, 1.0)
+        same = algorithm.adjust(charged.state, self.rate, 0, 1.0, charged_at=1.0)
+        assert same.remaining == charged.remaining
+        assert same.state == charged.state
+
+
+class TestAdjustSpecifics:
+    rate = Rate(4, 10)
+
+    @pytest.mark.parametrize("algorithm", [TokenBucket(), GCRA()], ids=lambda a: a.name)
+    def test_debt_takes_longer_than_a_period_to_pay_off(self, algorithm: Algorithm) -> None:
+        charged = algorithm.evaluate(None, self.rate, 4, 0.0)
+        extra = algorithm.adjust(charged.state, self.rate, 4, 0.0, charged_at=0.0)
+        denied = algorithm.evaluate(extra.state, self.rate, 1, 0.0)
+        # 4 tokens of debt + 1 for the request, at 2.5 s per token.
+        assert denied.retry_after == pytest.approx(12.5)
+        assert extra.reset_after == pytest.approx(20)
+
+    @pytest.mark.parametrize("algorithm", [TokenBucket(), GCRA()], ids=lambda a: a.name)
+    def test_tokens_are_fungible_across_time(self, algorithm: Algorithm) -> None:
+        # The refund arrives after some refill: capped at capacity, not lost.
+        charged = algorithm.evaluate(None, self.rate, 4, 0.0)
+        refunded = algorithm.adjust(charged.state, self.rate, -2, 5.0, charged_at=0.0)
+        assert refunded.remaining == 4  # 2 refilled + 2 refunded
+
+    def test_fixed_window_drops_refunds_for_past_windows(self) -> None:
+        algorithm = FixedWindow()
+        charged = algorithm.evaluate(None, self.rate, 3, 1.0)
+        late = algorithm.adjust(charged.state, self.rate, -3, 12.0, charged_at=1.0)
+        assert late.state == (1.0, 0.0)  # window 1 never saw the charge
+
+    def test_fixed_window_charges_extra_to_the_current_window(self) -> None:
+        algorithm = FixedWindow()
+        charged = algorithm.evaluate(None, self.rate, 3, 1.0)
+        extra = algorithm.adjust(charged.state, self.rate, 2, 12.0, charged_at=1.0)
+        assert extra.state == (1.0, 2.0)
+        assert extra.remaining == 2
+
+    def test_sliding_window_refunds_into_the_previous_window(self) -> None:
+        algorithm = SlidingWindow()
+        charged = algorithm.evaluate(None, self.rate, 3, 5.0)
+        refunded = algorithm.adjust(charged.state, self.rate, -3, 12.0, charged_at=5.0)
+        assert refunded.state == (1.0, 0.0, 0.0)
+        assert refunded.remaining == 4
+        assert refunded.reset_after == 0
+
+    def test_sliding_window_partial_refund_keeps_the_weighted_rest(self) -> None:
+        algorithm = SlidingWindow()
+        charged = algorithm.evaluate(None, self.rate, 3, 5.0)
+        refunded = algorithm.adjust(charged.state, self.rate, -1, 12.0, charged_at=5.0)
+        assert refunded.state == (1.0, 0.0, 2.0)
+        assert refunded.remaining == 2  # floor(4 - 2 * 0.8)
+        assert refunded.reset_after == pytest.approx(8)
+
+    def test_sliding_window_drops_refunds_for_older_windows(self) -> None:
+        algorithm = SlidingWindow()
+        charged = algorithm.evaluate(None, self.rate, 3, 5.0)
+        extra = algorithm.adjust(charged.state, self.rate, 1, 25.0, charged_at=5.0)
+        late = algorithm.adjust(extra.state, self.rate, -3, 26.0, charged_at=5.0)
+        assert late.state == (2.0, 1.0, 0.0)
+
+    def test_sliding_log_refunds_the_original_entry(self) -> None:
+        algorithm = SlidingLog()
+        state = (1.0, 2.0, 2.0, 1.0)
+        refunded = algorithm.adjust(state, self.rate, -1, 3.0, charged_at=1.0)
+        assert refunded.state == (1.0, 1.0, 2.0, 1.0)
+        assert refunded.reset_after == pytest.approx(9)
+
+    def test_sliding_log_drops_refunds_for_expired_entries(self) -> None:
+        algorithm = SlidingLog()
+        state = (1.0, 2.0, 8.0, 1.0)
+        late = algorithm.adjust(state, self.rate, -2, 12.0, charged_at=1.0)
+        assert late.state == (8.0, 1.0)
+
+    def test_sliding_log_logs_extra_charges_now(self) -> None:
+        algorithm = SlidingLog()
+        extra = algorithm.adjust((1.0, 2.0), self.rate, 3, 4.0, charged_at=1.0)
+        assert extra.state == (1.0, 2.0, 4.0, 3.0)
+        merged = algorithm.adjust(extra.state, self.rate, 1, 4.0, charged_at=1.0)
+        assert merged.state == (1.0, 2.0, 4.0, 4.0)
+        assert merged.remaining == 0
+
+
 def test_reprs() -> None:
     assert repr(FixedWindow()) == "FixedWindow()"
     assert repr(TokenBucket()) == "TokenBucket()"

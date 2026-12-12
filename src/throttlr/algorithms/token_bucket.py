@@ -42,14 +42,7 @@ class TokenBucket:
         capacity = float(rate.limit)
         interval = rate.emission_interval  # seconds needed to refill one token
 
-        if state is None:
-            tokens = capacity
-        else:
-            stored, updated_at = state
-            # A clock that went backwards (should not happen with monotonic
-            # time) must not *drain* the bucket: treat it as zero elapsed time.
-            elapsed = max(0.0, now - updated_at)
-            tokens = min(capacity, stored + elapsed / interval)
+        tokens = self._refilled(state, capacity, interval, now)
 
         if tokens + EPSILON >= cost:
             # Clamp: EPSILON may let tokens dip to -1e-10, which is really zero.
@@ -69,13 +62,48 @@ class TokenBucket:
         reset_after = (capacity - tokens) * interval
         return Decision(
             allowed=False,
-            remaining=math.floor(tokens + EPSILON),
+            # A reservation that charged extra can leave the bucket in debt.
+            remaining=max(0, math.floor(tokens + EPSILON)),
             reset_after=reset_after,
             # Time for the missing tokens to drip in.
             retry_after=(cost - tokens) * interval,
             state=(tokens, now),
             ttl=reset_after,
         )
+
+    def adjust(
+        self, state: State | None, rate: Rate, delta: int, now: float, charged_at: float
+    ) -> Decision:
+        """Take ``delta`` more tokens (or give ``-delta`` back, up to capacity).
+
+        Tokens are fungible, so ``charged_at`` does not matter here. An extra
+        charge may leave the bucket negative: debt that the refill pays off
+        before the next request gets through.
+        """
+        capacity = float(rate.limit)
+        interval = rate.emission_interval
+        tokens = self._refilled(state, capacity, interval, now)
+        tokens = min(capacity, tokens - delta)
+        reset_after = (capacity - tokens) * interval
+        return Decision(
+            allowed=True,
+            remaining=max(0, math.floor(tokens + EPSILON)),
+            reset_after=reset_after,
+            retry_after=0.0,
+            state=(tokens, now),
+            ttl=reset_after,
+        )
+
+    @staticmethod
+    def _refilled(state: State | None, capacity: float, interval: float, now: float) -> float:
+        """Tokens in the bucket at ``now``: the stored count plus the lazy refill."""
+        if state is None:
+            return capacity
+        stored, updated_at = state
+        # A clock that went backwards (should not happen with monotonic
+        # time) must not *drain* the bucket: treat it as zero elapsed time.
+        elapsed = max(0.0, now - updated_at)
+        return min(capacity, stored + elapsed / interval)
 
     def __repr__(self) -> str:
         return "TokenBucket()"
