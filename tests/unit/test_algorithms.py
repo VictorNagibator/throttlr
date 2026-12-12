@@ -8,6 +8,7 @@ from throttlr.algorithms import (
     Algorithm,
     Decision,
     FixedWindow,
+    SlidingLog,
     SlidingWindow,
     State,
     TokenBucket,
@@ -26,7 +27,16 @@ def run(algorithm: Algorithm, rate: Rate, hits: list[tuple[float, int]]) -> list
     return decisions
 
 
-@pytest.mark.parametrize("algorithm", [FixedWindow(), SlidingWindow(), TokenBucket(), GCRA()])
+@pytest.mark.parametrize(
+    "algorithm",
+    [
+        FixedWindow(),
+        SlidingWindow(),
+        SlidingLog(),
+        TokenBucket(),
+        GCRA(),
+    ],
+)
 def test_satisfies_protocol(algorithm: Algorithm) -> None:
     assert isinstance(algorithm, Algorithm)
     assert algorithm.name
@@ -220,8 +230,50 @@ class TestSlidingWindow:
         assert decision.state == (2.0, 3.0, 0.0)
 
 
+class TestSlidingLog:
+    rate = Rate(3, 10)
+
+    def test_admits_up_to_limit_then_denies(self) -> None:
+        decisions = run(SlidingLog(), self.rate, [(1, 1), (2, 1), (3, 1), (4, 1)])
+        assert [d.allowed for d in decisions] == [True, True, True, False]
+        assert [d.remaining for d in decisions] == [2, 1, 0, 0]
+
+    def test_is_exact_at_window_boundaries(self) -> None:
+        # Neither the fixed window burst nor the sliding window approximation:
+        # the first entries leave the window exactly one period later.
+        decisions = run(SlidingLog(), self.rate, [(9.99, 3), (10.01, 1), (19.99, 3)])
+        assert [d.allowed for d in decisions] == [True, False, True]
+        assert decisions[1].retry_after == pytest.approx(9.98)
+
+    def test_retry_after_frees_just_enough_entries(self) -> None:
+        *_, denied = run(SlidingLog(), self.rate, [(1, 1), (2, 1), (3, 1), (4, 2)])
+        assert not denied.allowed
+        # Cost 2 needs the two oldest entries (t=1 and t=2) to leave.
+        assert denied.retry_after == pytest.approx(8)
+        assert denied.reset_after == pytest.approx(9)
+        assert denied.state == (1.0, 1.0, 2.0, 1.0, 3.0, 1.0)
+
+    def test_retry_after_is_exact(self) -> None:
+        algorithm = SlidingLog()
+        first = algorithm.evaluate(None, self.rate, 3, 0.1)
+        denied = algorithm.evaluate(first.state, self.rate, 1, 0.2)
+        assert algorithm.evaluate(first.state, self.rate, 1, 0.2 + denied.retry_after).allowed
+
+    def test_same_instant_requests_share_an_entry(self) -> None:
+        *_, last = run(SlidingLog(), self.rate, [(5, 1), (5, 1), (6, 1)])
+        assert last.state == (5.0, 2.0, 6.0, 1.0)
+        assert last.reset_after == 10
+        assert last.ttl == 10
+
+    def test_expired_entries_are_dropped(self) -> None:
+        decision = SlidingLog().evaluate((1.0, 2.0, 8.0, 1.0), self.rate, 2, 12.0)
+        assert decision.allowed
+        assert decision.state == (8.0, 1.0, 12.0, 2.0)
+
+
 def test_reprs() -> None:
     assert repr(FixedWindow()) == "FixedWindow()"
     assert repr(TokenBucket()) == "TokenBucket()"
     assert repr(GCRA()) == "GCRA()"
     assert repr(SlidingWindow()) == "SlidingWindow()"
+    assert repr(SlidingLog()) == "SlidingLog()"

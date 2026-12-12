@@ -36,6 +36,7 @@ __all__ = ["RedisBackend"]
 _SCRIPTS = {
     "fixed_window": "fixed_window.lua",
     "gcra": "gcra.lua",
+    "sliding_log": "sliding_log.lua",
     "sliding_window": "sliding_window.lua",
     "token_bucket": "token_bucket.lua",
 }

@@ -21,6 +21,7 @@ from throttlr import (
     ManualClock,
     MemoryBackend,
     Rate,
+    SlidingLog,
     SlidingWindow,
     TokenBucket,
 )
@@ -85,6 +86,19 @@ def test_sliding_window_bounds_any_interval(steps: Steps) -> None:
         assert total <= 2 * LIMIT
 
 
+@settings(max_examples=300)
+@given(traffic)
+def test_sliding_log_is_exact_over_any_interval(steps: Steps) -> None:
+    # The sliding log's promise: no interval of one period (minus the float
+    # tolerance) ever sees more than the limit.
+    clock = ManualClock()
+    accepted = admitted(Limiter(MemoryBackend(clock=clock), SlidingLog()), clock, steps)
+
+    for i, (start, _) in enumerate(accepted):
+        total = sum(cost for at, cost in accepted[i:] if at - start < PERIOD - 1e-6)
+        assert total <= LIMIT
+
+
 @pytest.mark.parametrize("algorithm", [TokenBucket(), GCRA()], ids=lambda a: a.name)
 @settings(max_examples=300)
 @given(steps=traffic)
@@ -133,7 +147,15 @@ def test_gcra_is_equivalent_to_token_bucket(steps: Steps) -> None:
 
 
 @pytest.mark.parametrize(
-    "algorithm", [FixedWindow(), SlidingWindow(), TokenBucket(), GCRA()], ids=lambda a: a.name
+    "algorithm",
+    [
+        FixedWindow(),
+        SlidingWindow(),
+        SlidingLog(),
+        TokenBucket(),
+        GCRA(),
+    ],
+    ids=lambda a: a.name,
 )
 @settings(max_examples=200)
 @given(steps=traffic)
