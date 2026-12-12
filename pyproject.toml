@@ -37,6 +37,7 @@ redis = [
     "redis>=5.0",
 ]
 fastapi = ["starlette>=0.40"]
+starlette = ["starlette>=0.40"]
 
 [project.urls]
 Homepage = "https://github.com/VictorNagibator/throttlr"
@@ -64,6 +65,8 @@ test = [
     "hypothesis>=6.120",
     "redis>=5.0",
     "testcontainers[redis]>=4.8",
+    "fastapi>=0.115",
+    "httpx>=0.28",
 ]
 
 # =============================================================================
