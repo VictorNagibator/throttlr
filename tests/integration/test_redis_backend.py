@@ -159,3 +159,13 @@ async def test_adjust_writes_state_with_an_expiry(
     assert refunded.results[0].remaining == 4
     assert (await backend.apply(algorithm, [check], 4)).results[0].allowed
     assert await redis_client.pttl("k") > 0
+
+
+@pytest.mark.parametrize("algorithm", ALGORITHMS)
+async def test_reservation_round_trip(backend: RedisBackend, algorithm: Algorithm) -> None:
+    limiter = Limiter(backend, algorithm)
+    async with limiter.reserve("team", "100/day", cost=40) as reservation:
+        assert reservation.result.remaining == 60
+        result = await reservation.commit(10)
+    assert result.remaining == 90
+    assert (await limiter.hit("team", "100/day", cost=90)).allowed

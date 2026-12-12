@@ -1,0 +1,172 @@
+"""Reservations: limit by a cost that is only known after the work is done.
+
+The canonical case is an LLM call: it should count against a tokens-per-minute
+limit, but the token count is only in the response. Charging afterwards lets a
+burst of concurrent calls overshoot the limit, and charging only an estimate
+drifts from reality. A reservation does both: it charges the estimate up
+front, so concurrent requests see it at once, and corrects it later::
+
+    async with limiter.reserve("team:7", "200000/minute", cost=4_000) as reservation:
+        response = await llm.complete(prompt)
+        await reservation.commit(response.usage.total_tokens)
+
+A reservation that is never committed keeps its estimate: if the handler
+crashed halfway, the work may well have happened, so this is the safe default.
+Call :meth:`Reservation.cancel` when it is known that nothing was consumed.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Generator, Sequence
+from types import TracebackType
+from typing import Any
+
+from throttlr.algorithms.base import Algorithm
+from throttlr.backends.base import Backend, Check
+from throttlr.exceptions import RateLimitExceeded
+from throttlr.result import RateLimitResult
+
+__all__ = ["PendingReservation", "Reservation"]
+
+
+class Reservation:
+    """An admitted (or denied) charge of an estimated cost, open for correction.
+
+    Created by :meth:`throttlr.Limiter.reserve`; not meant to be built directly.
+
+    Attributes:
+        estimate: The cost charged up front.
+        result: The decision on the estimate. If it was denied, nothing was
+            charged and there is nothing to commit.
+    """
+
+    __slots__ = (
+        "_algorithm",
+        "_backend",
+        "_charged_at",
+        "_checks",
+        "_combine",
+        "_settled",
+        "estimate",
+        "result",
+    )
+
+    def __init__(
+        self,
+        *,
+        backend: Backend,
+        algorithm: Algorithm,
+        checks: Sequence[Check],
+        estimate: int,
+        result: RateLimitResult,
+        charged_at: float,
+        combine: Callable[[Sequence[RateLimitResult]], RateLimitResult],
+    ) -> None:
+        self._backend = backend
+        self._algorithm = algorithm
+        self._checks = tuple(checks)
+        self._charged_at = charged_at
+        self._combine = combine
+        # A denied reservation charged nothing, so it starts out settled.
+        self._settled = not result.allowed
+        self.estimate = estimate
+        self.result = result
+
+    @property
+    def allowed(self) -> bool:
+        """Whether the estimate was admitted (and charged)."""
+        return self.result.allowed
+
+    @property
+    def settled(self) -> bool:
+        """Whether the reservation can no longer be committed or cancelled."""
+        return self._settled
+
+    async def commit(self, actual: int) -> RateLimitResult:
+        """Replace the estimate with the actual cost.
+
+        The difference is applied to every rate of the reservation, atomically:
+        a smaller actual cost is refunded, a larger one is charged on top.
+        The extra charge is never refused (the work is done), so it may push
+        the quota into debt and make later requests wait longer.
+
+        Args:
+            actual: The real cost, ``0`` or more. It may exceed the limit.
+
+        Returns:
+            The quota after the correction (``allowed`` is always ``True``).
+
+        Raises:
+            TypeError: If ``actual`` is not an int.
+            ValueError: If ``actual`` is negative.
+            RuntimeError: If the reservation was denied, or already committed
+                or cancelled.
+            BackendError: If the storage fails. The reservation stays open,
+                so the commit can be retried.
+        """
+        if isinstance(actual, bool) or not isinstance(actual, int):
+            raise TypeError(f"actual must be an int, got {type(actual).__name__}")
+        if actual < 0:
+            raise ValueError(f"actual must be >= 0, got {actual}")
+        if not self.result.allowed:
+            raise RuntimeError("the reservation was denied: nothing was charged, nothing to commit")
+        if self._settled:
+            raise RuntimeError("the reservation is already settled")
+
+        outcome = await self._backend.adjust(
+            self._algorithm, self._checks, actual - self.estimate, self._charged_at
+        )
+        # Only after the backend succeeded: a failed commit can be retried.
+        self._settled = True
+        return self._combine(outcome.results)
+
+    async def cancel(self) -> RateLimitResult:
+        """Refund the whole estimate: nothing was consumed after all.
+
+        Same as ``commit(0)``; see :meth:`commit` for the errors.
+        """
+        return await self.commit(0)
+
+    def __repr__(self) -> str:
+        if not self.result.allowed:
+            return f"<Reservation estimate={self.estimate} denied>"
+        status = "settled" if self._settled else "open"
+        return f"<Reservation estimate={self.estimate} {status}>"
+
+
+class PendingReservation:
+    """What :meth:`throttlr.Limiter.reserve` returns: await it, or use it as ``async with``.
+
+    * ``reservation = await limiter.reserve(...)`` gives a :class:`Reservation`
+      that may be denied: check ``reservation.allowed``.
+    * ``async with limiter.reserve(...) as reservation:`` raises
+      :class:`~throttlr.RateLimitExceeded` on denial, so the body only runs
+      with the estimate charged. Leaving the block without committing keeps
+      the estimate.
+    """
+
+    __slots__ = ("_make",)
+
+    def __init__(self, make: Callable[[], Awaitable[Reservation]]) -> None:
+        # A factory rather than a coroutine: an unawaited coroutine object
+        # would trigger "coroutine was never awaited" warnings.
+        self._make = make
+
+    def __await__(self) -> Generator[Any, None, Reservation]:
+        return self._make().__await__()
+
+    async def __aenter__(self) -> Reservation:
+        reservation = await self._make()
+        if not reservation.allowed:
+            raise RateLimitExceeded(reservation.result)
+        return reservation
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        # Nothing to do: an uncommitted reservation keeps its estimate, which
+        # is already charged. Exceptions propagate.
+        return None

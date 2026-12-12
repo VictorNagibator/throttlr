@@ -13,6 +13,7 @@ from throttlr.backends.base import Backend, Check
 from throttlr.backends.memory import MemoryBackend
 from throttlr.exceptions import RateLimitExceeded
 from throttlr.rate import Rate
+from throttlr.reservation import PendingReservation, Reservation
 from throttlr.result import RateLimitResult
 
 __all__ = ["Limiter", "RateSpec"]
@@ -97,12 +98,7 @@ class Limiter:
                 never be admitted, which is a programming error rather than a
                 rate limit).
         """
-        if not key:
-            raise ValueError("key must be a non-empty string")
-        normalized = _normalize_rates(rates)
-        _validate_cost(cost, normalized)
-
-        checks = [Check(self._storage_key(key, rate), rate) for rate in normalized]
+        checks = self._checks(key, rates, cost)
         outcome = await self._backend.apply(self._algorithm, checks, cost)
         return _combine(outcome.results)
 
@@ -117,6 +113,49 @@ class Limiter:
         if not result.allowed:
             raise RateLimitExceeded(result)
         return result
+
+    def reserve(self, key: str, *rates: RateSpec, cost: int) -> PendingReservation:
+        """Charge an estimated cost now and correct it once the real cost is known.
+
+        Use it when the cost is only known after the work, e.g. LLM tokens::
+
+            async with limiter.reserve("team:7", "200000/minute", cost=4_000) as r:
+                response = await llm.complete(prompt)
+                await r.commit(response.usage.total_tokens)
+
+        The estimate is charged like :meth:`hit` would (atomically across all
+        rates), so concurrent requests see it immediately. ``commit(actual)``
+        then refunds or charges the difference; see
+        :class:`~throttlr.reservation.Reservation`.
+
+        Args:
+            key: Who is being limited.
+            *rates: One or more rate specifications.
+            cost: The estimated cost; the same bounds as for :meth:`hit`.
+
+        Returns:
+            Something to ``await`` (for a :class:`~throttlr.reservation.Reservation`
+            that may be denied) or to use with ``async with`` (raises
+            :class:`~throttlr.RateLimitExceeded` on denial).
+
+        Raises:
+            ValueError: Immediately, for the same invalid arguments as :meth:`hit`.
+        """
+        checks = self._checks(key, rates, cost)
+
+        async def make() -> Reservation:
+            outcome = await self._backend.apply(self._algorithm, checks, cost)
+            return Reservation(
+                backend=self._backend,
+                algorithm=self._algorithm,
+                checks=checks,
+                estimate=cost,
+                result=_combine(outcome.results),
+                charged_at=outcome.now,
+                combine=_combine,
+            )
+
+        return PendingReservation(make)
 
     # ------------------------------------------------------------------
     # Decorator
@@ -176,6 +215,14 @@ class Limiter:
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
+    def _checks(self, key: str, rates: Sequence[RateSpec], cost: int) -> list[Check]:
+        """Validate the arguments of a call and build its checks."""
+        if not key:
+            raise ValueError("key must be a non-empty string")
+        normalized = _normalize_rates(rates)
+        _validate_cost(cost, normalized)
+        return [Check(self._storage_key(key, rate), rate) for rate in normalized]
+
     def _storage_key(self, key: str, rate: Rate) -> str:
         """Build the backend key for one (key, rate) pair.
 

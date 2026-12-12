@@ -18,6 +18,7 @@ from throttlr.clock import Clock, ManualClock, MonotonicClock
 from throttlr.exceptions import BackendError, RateLimitExceeded, RateParseError, ThrottlrError
 from throttlr.limiter import Limiter, RateSpec
 from throttlr.rate import Rate
+from throttlr.reservation import Reservation
 from throttlr.result import RateLimitResult
 
 # Single source of truth for the package version; hatchling reads it at build time.
@@ -39,6 +40,7 @@ __all__ = [
     "RateLimitResult",
     "RateParseError",
     "RateSpec",
+    "Reservation",
     "SlidingLog",
     "SlidingWindow",
     "ThrottlrError",
