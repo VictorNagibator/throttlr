@@ -1,0 +1,221 @@
+"""Redis backend: one limit shared by every process and host.
+
+Requires the ``redis`` extra: ``pip install "throttlr[redis]"``.
+
+Each algorithm has a Lua script (see the ``lua/`` folder) that evaluates *all*
+rates of a request and commits them all-or-nothing inside Redis. One request
+to the limiter is therefore exactly one round-trip (``EVALSHA``), and Redis'
+single-threaded script execution rules out races between concurrent clients.
+
+Supported servers: Redis 6+ and compatible forks (Valkey, KeyDB, Dragonfly
+with Lua enabled). The scripts read ``TIME``, which needs script effects
+replication: the default since Redis 5.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from importlib.resources import files
+from types import TracebackType
+from typing import Any
+
+from redis.asyncio import Redis
+from redis.commands.core import AsyncScript
+from redis.exceptions import RedisError
+
+from throttlr.algorithms.base import Algorithm
+from throttlr.backends.base import Check
+from throttlr.clock import Clock
+from throttlr.exceptions import BackendError
+from throttlr.result import RateLimitResult
+
+__all__ = ["RedisBackend"]
+
+# Algorithm name -> Lua file. The name doubles as the storage key component,
+# so a script can never be run against state written by another algorithm.
+_SCRIPTS = {
+    "fixed_window": "fixed_window.lua",
+    "token_bucket": "token_bucket.lua",
+}
+
+# Values returned per check by _main.lua.
+_FIELDS_PER_CHECK = 4
+
+
+def _load_script_source(algorithm_name: str) -> str:
+    """Assemble the full script: algorithm-specific ``evaluate`` + shared driver."""
+    lua = files("throttlr.backends") / "lua"
+    algorithm_part = (lua / _SCRIPTS[algorithm_name]).read_text(encoding="utf-8")
+    driver = (lua / "_main.lua").read_text(encoding="utf-8")
+    return f"{algorithm_part}\n{driver}"
+
+
+class RedisBackend:
+    """Distributed storage on Redis.
+
+    Args:
+        client: An ``redis.asyncio.Redis`` client. The backend does not close
+            a client it was given; the caller owns it.
+        clock: **For tests only.** When set, the scripts use this clock instead
+            of the Redis server time, which makes Redis decisions reproducible
+            and comparable with :class:`~throttlr.backends.MemoryBackend`.
+            Never set it in production: server time is what protects against
+            clock skew between hosts.
+        clear_pattern: Keys deleted by :meth:`clear`. Matches the default
+            :class:`~throttlr.Limiter` prefix; change both together.
+
+    Example:
+        .. code-block:: python
+
+            backend = RedisBackend.from_url("redis://localhost:6379/0")
+            limiter = Limiter(backend)
+            ...
+            await backend.aclose()
+
+    Note:
+        Under high concurrency use a ``BlockingConnectionPool``. redis-py's
+        default pool raises "Too many connections" once it is exhausted, while
+        a blocking pool makes callers wait for a free connection:
+
+        .. code-block:: python
+
+            from redis.asyncio import BlockingConnectionPool, Redis
+
+            pool = BlockingConnectionPool.from_url(url, max_connections=50, timeout=1)
+            backend = RedisBackend(Redis(connection_pool=pool))
+    """
+
+    __slots__ = ("_clear_pattern", "_client", "_clock", "_owns_client", "_scripts")
+
+    def __init__(
+        self,
+        client: Redis,
+        *,
+        clock: Clock | None = None,
+        clear_pattern: str = "throttlr:*",
+    ) -> None:
+        self._client = client
+        self._clock = clock
+        self._clear_pattern = clear_pattern
+        self._owns_client = False
+        # Registered lazily, once per algorithm. register_script() does no I/O:
+        # the returned object sends EVALSHA and transparently falls back to
+        # EVAL (loading the script) if Redis answers NOSCRIPT, e.g. after a
+        # restart or failover.
+        self._scripts: dict[str, AsyncScript] = {}
+
+    @classmethod
+    def from_url(
+        cls,
+        url: str,
+        *,
+        clock: Clock | None = None,
+        **client_kwargs: Any,  # noqa: ANN401 - forwarded verbatim to redis-py
+    ) -> RedisBackend:
+        """Create a backend with its own client; :meth:`aclose` will close it.
+
+        Args:
+            url: Redis URL, e.g. ``redis://localhost:6379/0`` or ``rediss://...`` for TLS.
+            clock: See the class docstring. Tests only.
+            **client_kwargs: Passed to ``redis.asyncio.Redis.from_url``
+                (timeouts, pool size, ...).
+        """
+        backend = cls(Redis.from_url(url, **client_kwargs), clock=clock)
+        backend._owns_client = True
+        return backend
+
+    async def apply(
+        self,
+        algorithm: Algorithm,
+        checks: Sequence[Check],
+        cost: int,
+    ) -> list[RateLimitResult]:
+        """Evaluate and commit all checks atomically in a single script call.
+
+        Raises:
+            ValueError: If the algorithm has no Redis implementation.
+            BackendError: If Redis is unreachable or returns an error.
+        """
+        script = self._script(algorithm)
+        keys = [check.key for check in checks]
+        args: list[str | int] = [cost, "" if self._clock is None else repr(self._clock.now())]
+        for check in checks:
+            # repr() of a float round-trips exactly; Lua's tonumber() parses it.
+            args += [check.rate.limit, repr(check.rate.period)]
+
+        try:
+            reply = await script(keys=keys, args=args)
+        except RedisError as exc:
+            raise BackendError(f"Redis script for {algorithm.name!r} failed: {exc}") from exc
+
+        return [self._parse(reply, i * _FIELDS_PER_CHECK, check) for i, check in enumerate(checks)]
+
+    async def clear(self) -> None:
+        """Delete every key matching ``clear_pattern``.
+
+        Uses ``SCAN`` + ``UNLINK`` in batches rather than ``KEYS`` + ``DEL``, so
+        it never blocks Redis, even with millions of keys.
+        """
+        try:
+            batch: list[Any] = []
+            async for key in self._client.scan_iter(match=self._clear_pattern, count=500):
+                batch.append(key)
+                if len(batch) >= 500:
+                    await self._client.unlink(*batch)
+                    batch.clear()
+            if batch:
+                await self._client.unlink(*batch)
+        except RedisError as exc:
+            raise BackendError(f"failed to clear Redis keys: {exc}") from exc
+
+    async def aclose(self) -> None:
+        """Close the client if this backend created it (see :meth:`from_url`)."""
+        if self._owns_client:
+            await self._client.aclose()
+
+    async def __aenter__(self) -> RedisBackend:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        await self.aclose()
+
+    # ------------------------------------------------------------------
+    # Internals
+    # ------------------------------------------------------------------
+    def _script(self, algorithm: Algorithm) -> AsyncScript:
+        """Return the registered script for ``algorithm``, registering it on first use."""
+        script = self._scripts.get(algorithm.name)
+        if script is None:
+            if algorithm.name not in _SCRIPTS:
+                raise ValueError(
+                    f"algorithm {algorithm.name!r} is not supported by RedisBackend; "
+                    f"supported: {', '.join(sorted(_SCRIPTS))}"
+                )
+            script = self._client.register_script(_load_script_source(algorithm.name))
+            self._scripts[algorithm.name] = script
+        return script
+
+    @staticmethod
+    def _parse(reply: list[Any], offset: int, check: Check) -> RateLimitResult:
+        """Turn one check's slice of the script reply into a result.
+
+        ``float()`` accepts both ``bytes`` and ``str``, so this works whether or
+        not the client was created with ``decode_responses=True``.
+        """
+        allowed, remaining, reset_after, retry_after = reply[offset : offset + _FIELDS_PER_CHECK]
+        return RateLimitResult(
+            allowed=bool(allowed),
+            limit=check.rate.limit,
+            remaining=int(remaining),
+            reset_after=float(reset_after),
+            retry_after=float(retry_after),
+        )
+
+    def __repr__(self) -> str:
+        server_time = "server" if self._clock is None else repr(self._clock)
+        return f"RedisBackend(client={self._client!r}, time={server_time})"
