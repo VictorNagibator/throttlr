@@ -161,3 +161,37 @@ same for every algorithm; only the transition differs.
 registration. Floats travel as `%.17g` strings both ways, because Redis
 truncates Lua numbers to integers in replies and Lua's default formatting keeps
 only 14 digits.
+
+## D13. HTTP integration: headers name every policy
+
+**Context.** Clients need to know *which* limit they are hitting. The legacy
+`X-RateLimit-*` trio can only describe one number, which is ambiguous for a
+compound limit.
+
+**Decision.** Default to the IETF draft fields: `RateLimit-Policy` lists every
+rate (`"10/m";q=10;w=60, "1000/d";q=1000;w=86400`) and `RateLimit` reports the
+binding one. Results therefore carry their `rate`. All durations are rounded
+*up* and `Retry-After` is at least 1, because rounding down tells clients to
+come back too early and guarantees another rejection.
+
+**Consequences.** The header builder is framework-agnostic, so future
+integrations (Litestar, aiohttp, Django) reuse it.
+
+## D14. Security defaults in key functions
+
+**Context.** Rate limit keys end up in Redis key names, which show up in
+`SCAN` output, monitoring and logs.
+
+**Decision.** `by_header` stores a SHA-256 prefix of the header value, never the
+value itself. `by_ip` uses the direct peer address and deliberately ignores
+`X-Forwarded-For`, which any client can forge; deployments behind a proxy
+configure their ASGI server to trust it instead.
+
+## D15. The middleware is raw ASGI
+
+**Context.** Starlette's `BaseHTTPMiddleware` is convenient but changes how
+responses are streamed and how context variables propagate.
+
+**Decision.** `RateLimitMiddleware` implements the ASGI callable directly,
+wrapping `send` only to add headers to `http.response.start`. Streaming
+responses pass through untouched (covered by a test).
