@@ -87,23 +87,50 @@ async def test_login_is_throttled(limiter_factory):
 
 ## What works today
 
+In-process limiting with atomic compound limits, two algorithms and a decorator:
+
 ```python
->>> from throttlr import Rate
->>> Rate.parse("100 per 5 minutes")
-Rate(limit=100, period=300.0)
->>> [str(r) for r in Rate.parse_many("10/s; 50000/day")]
-['10/s', '50000/d']
->>> Rate.parse("10/s").emission_interval
-0.1
+import asyncio
+from throttlr import FixedWindow, Limiter, RateLimitExceeded
+
+limiter = Limiter()  # in-memory backend, token bucket algorithm
+
+
+async def main() -> None:
+    # Compound limit, all-or-nothing: a request denied by "1000/day"
+    # does not consume "10/second" capacity.
+    result = await limiter.hit("user:42", "10/second; 1000/day")
+    print(result.allowed, result.remaining)  # True 9
+
+    # Weighted cost, e.g. LLM tokens.
+    await limiter.hit("team:7", "200000/minute", cost=4_000)
+
+    # Raise instead of returning a result.
+    try:
+        await limiter.enforce("user:42", "1/minute")
+        await limiter.enforce("user:42", "1/minute")
+    except RateLimitExceeded as exc:
+        print(f"retry in {exc.result.retry_after:.0f}s")
+
+
+@limiter.limit("5/minute", key=lambda email: f"login:{email}")
+async def send_login_code(email: str) -> None: ...
+
+
+asyncio.run(main())
 ```
+
+Pick an algorithm with `Limiter(algorithm=FixedWindow())`. Every algorithm is
+covered by property-based tests that check its mathematical upper bound on
+admitted traffic for thousands of random request patterns.
 
 ## Roadmap
 
 - [x] **0. Foundation**: project layout, CI, strict typing, `Rate`, `Clock`, result model
-- [ ] **1. MVP**: `Limiter`, in-memory backend, fixed window + token bucket
+- [x] **1. MVP**: `Limiter` with atomic compound limits, in-memory backend, fixed window + token bucket, decorator
 - [ ] **2. Redis**: Lua-based backend, server-side time, concurrency tests
 - [ ] **3. FastAPI**: dependency + middleware, `RateLimit-*` headers → **v0.1.0 on PyPI**
-- [ ] **4. Production features**: GCRA, sliding windows, atomic compound limits, reservations, shadow mode, failure policy
+- [ ] **4. Production features**: GCRA, sliding windows, reservations, shadow mode, failure policy
 - [ ] **5. Quality**: property-based invariants, benchmarks vs. other libraries, docs site
 - [ ] **6. Extras**: metrics hooks, local deny-cache, Redis Cluster support
 
