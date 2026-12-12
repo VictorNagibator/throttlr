@@ -85,6 +85,11 @@ whose clock runs 30 seconds behind effectively gets a bigger quota.
 **Decision.** Redis scripts read time with the `TIME` command. In-memory
 backends use an injectable `Clock` (monotonic by default, `ManualClock` in tests).
 
+Server time is counted from 2025-01-01 UTC rather than the Unix epoch: smaller
+numbers keep more sub-second precision in doubles (about 7.5e-9 s instead of
+2.4e-7 s at the end of 2026). This matters for GCRA, whose state is an absolute
+time. The new epoch is a midnight, so window alignment is unchanged.
+
 ## D6. Explicit failure policy
 
 **Context.** When Redis is unreachable, there is no universally right answer:
