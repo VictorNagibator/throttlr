@@ -200,3 +200,34 @@ responses are streamed and how context variables propagate.
 **Decision.** `RateLimitMiddleware` implements the ASGI callable directly,
 wrapping `send` only to add headers to `http.response.start`. Streaming
 responses pass through untouched (covered by a test).
+
+## D16. GCRA decides in token units
+
+**Context.** GCRA is usually written as a pure time comparison: admit if
+`max(tat, now) + cost * T - period <= now`. That is the same rule as a token
+bucket, but its float rounding happens in seconds while the token bucket's
+happens in tokens, so the two would disagree on borderline requests, and
+`remaining` would need its own tolerance.
+
+**Decision.** GCRA converts its debt (`tat - now`) into tokens already spent and
+applies the token bucket's comparison, with the same `EPSILON`. The state is
+still a single timestamp.
+
+**Consequences.** Users can switch between `TokenBucket` and `GCRA` without any
+change in behaviour, only in storage; a property test on exactly representable
+traffic checks that they agree on every field of every decision.
+
+## D17. The sliding log lives in one hash field
+
+**Context.** The textbook Redis sliding log is a sorted set per key. Our Lua
+driver writes every algorithm's state with `HSET` and `PEXPIRE`, and the state
+model (D9) is a flat tuple of floats.
+
+**Decision.** The log is a flat `(time, cost, time, cost, ...)` tuple, stored
+in Redis as one space-separated string field. Same-instant requests merge
+into one entry.
+
+**Consequences.** No special case in the driver or the memory backend, and the
+parity test covers it like any other algorithm. Parsing is O(entries), but
+so is a sorted set cleanup, and the log is bounded by `limit`: the algorithm
+is documented as the choice for small, strict limits.

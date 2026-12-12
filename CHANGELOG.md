@@ -8,6 +8,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `GCRA`, `SlidingWindow` (counter approximation) and `SlidingLog` (exact) algorithms,
+  each with a Redis Lua script checked by the parity test. GCRA stores a single number
+  per key and makes the same decisions as the token bucket, which a property test verifies.
+- Property tests for every algorithm: window and sliding-interval bounds, the token
+  bucket bound for GCRA, and `retry_after` honesty.
+
 - FastAPI integration: `Depends(RateLimit(limiter, "10/minute; 1000/day"))` with
   per-route counters keyed by path template, sync or async key and cost functions,
   and `429 Too Many Requests` on denial. The dependency returns the decision.
@@ -40,3 +46,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - `RateLimitResult` with validated invariants, modelled after the IETF RateLimit headers.
 - Exception hierarchy rooted at `ThrottlrError`.
 - Project tooling: uv, hatchling, ruff, mypy (strict), pytest + hypothesis, GitHub Actions.
+
+### Changed
+
+- `RedisBackend` counts server time from 2025-01-01 UTC instead of the Unix epoch,
+  keeping about 30 times more sub-second precision in doubles.
