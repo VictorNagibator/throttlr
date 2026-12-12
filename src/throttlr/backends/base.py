@@ -1,0 +1,59 @@
+"""The contract every storage backend implements."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import NamedTuple, Protocol, runtime_checkable
+
+from throttlr.algorithms.base import Algorithm
+from throttlr.rate import Rate
+from throttlr.result import RateLimitResult
+
+__all__ = ["Backend", "Check"]
+
+
+class Check(NamedTuple):
+    """One rate to evaluate, together with the storage key that holds its state."""
+
+    key: str
+    rate: Rate
+
+
+@runtime_checkable
+class Backend(Protocol):
+    """Stores algorithm state and applies algorithm transitions atomically.
+
+    The single operation, :meth:`apply`, is where the library's main guarantee
+    lives: **all-or-nothing** evaluation of several rates. Implementations must
+    ensure that
+
+    1. no other ``apply`` touching the same keys interleaves with this one
+       (no check-then-act races), and
+    2. state is written for *every* check if *all* of them admit the request,
+       and for *none* of them otherwise.
+    """
+
+    async def apply(
+        self,
+        algorithm: Algorithm,
+        checks: Sequence[Check],
+        cost: int,
+    ) -> list[RateLimitResult]:
+        """Evaluate all checks atomically and commit only if all admit the request.
+
+        Args:
+            algorithm: The algorithm that defines the state transition.
+            checks: Rates with their storage keys. Keys are unique.
+            cost: Cost of the request, already validated by the caller.
+
+        Returns:
+            One result per check, in the same order.
+
+        Raises:
+            BackendError: If the underlying storage fails.
+        """
+        ...
+
+    async def clear(self) -> None:
+        """Drop all state owned by this backend (handy in tests and admin tools)."""
+        ...
