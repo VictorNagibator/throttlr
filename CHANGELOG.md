@@ -8,6 +8,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `RedisBackend` (`throttlr[redis]` extra): one Lua script per algorithm evaluates all
+  rates of a request and commits them all-or-nothing in a single round-trip, using
+  Redis server time. Survives script cache flushes, works with `decode_responses=True`,
+  loaded lazily so the core never imports `redis`.
+- Integration tests on real Redis via testcontainers, including a property-based
+  parity test against the Python reference algorithms, and a CI compatibility matrix
+  (Redis 6.2 / 7 / 8, Valkey 8).
 - `Limiter` with `hit()`, `enforce()` and the `@limit` decorator. Several rates can be
   passed at once and are checked atomically: either all of them are charged or none.
 - Weighted requests via `cost=` (e.g. LLM tokens); a cost that could never pass is
