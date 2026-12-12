@@ -5,8 +5,11 @@ The public API is re-exported here, so user code only ever needs
 implementation detail and may change without notice.
 """
 
+from throttlr.algorithms import Algorithm, FixedWindow, TokenBucket
+from throttlr.backends import Backend, MemoryBackend
 from throttlr.clock import Clock, ManualClock, MonotonicClock
 from throttlr.exceptions import BackendError, RateLimitExceeded, RateParseError, ThrottlrError
+from throttlr.limiter import Limiter, RateSpec
 from throttlr.rate import Rate
 from throttlr.result import RateLimitResult
 
@@ -14,14 +17,21 @@ from throttlr.result import RateLimitResult
 __version__ = "0.0.1"
 
 __all__ = [
+    "Algorithm",
+    "Backend",
     "BackendError",
     "Clock",
+    "FixedWindow",
+    "Limiter",
     "ManualClock",
+    "MemoryBackend",
     "MonotonicClock",
     "Rate",
     "RateLimitExceeded",
     "RateLimitResult",
     "RateParseError",
+    "RateSpec",
     "ThrottlrError",
+    "TokenBucket",
     "__version__",
 ]

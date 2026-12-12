@@ -1,0 +1,247 @@
+"""The public entry point: :class:`Limiter`."""
+
+from __future__ import annotations
+
+import functools
+import inspect
+from collections.abc import Awaitable, Callable, Iterable, Sequence
+from typing import ParamSpec, TypeAlias, TypeVar
+
+from throttlr.algorithms.base import Algorithm
+from throttlr.algorithms.token_bucket import TokenBucket
+from throttlr.backends.base import Backend, Check
+from throttlr.backends.memory import MemoryBackend
+from throttlr.exceptions import RateLimitExceeded
+from throttlr.rate import Rate
+from throttlr.result import RateLimitResult
+
+__all__ = ["Limiter", "RateSpec"]
+
+#: Anything that describes one or more rates: a :class:`Rate`, a string such
+#: as ``"10/s"`` or ``"10/s; 1000/day"``, or an iterable of rates (e.g. the
+#: tuple returned by :meth:`Rate.parse_many`).
+RateSpec: TypeAlias = Rate | str | Iterable[Rate]
+
+P = ParamSpec("P")
+R = TypeVar("R")
+
+
+class Limiter:
+    """Checks and consumes rate limits.
+
+    Args:
+        backend: Where state is stored. Defaults to a fresh
+            :class:`~throttlr.backends.MemoryBackend`.
+        algorithm: How limits are computed. Defaults to
+            :class:`~throttlr.algorithms.TokenBucket`, a good general-purpose
+            choice: smooth, no boundary bursts, tolerant of short spikes.
+        prefix: Namespace for storage keys, so several limiters (or several
+            applications) can share one Redis without collisions.
+
+    Example:
+        >>> import asyncio
+        >>> limiter = Limiter()
+        >>> result = asyncio.run(limiter.hit("user:42", "2/minute"))
+        >>> result.allowed, result.remaining
+        (True, 1)
+    """
+
+    __slots__ = ("_algorithm", "_backend", "_prefix")
+
+    def __init__(
+        self,
+        backend: Backend | None = None,
+        algorithm: Algorithm | None = None,
+        *,
+        prefix: str = "throttlr",
+    ) -> None:
+        # Braces would break the Redis Cluster hash tag built in _storage_key.
+        if not prefix or "{" in prefix or "}" in prefix:
+            raise ValueError(f"prefix must be non-empty and contain no braces, got {prefix!r}")
+        self._backend: Backend = backend if backend is not None else MemoryBackend()
+        self._algorithm: Algorithm = algorithm if algorithm is not None else TokenBucket()
+        self._prefix = prefix
+
+    @property
+    def backend(self) -> Backend:
+        """The storage backend in use."""
+        return self._backend
+
+    @property
+    def algorithm(self) -> Algorithm:
+        """The algorithm in use."""
+        return self._algorithm
+
+    # ------------------------------------------------------------------
+    # Core API
+    # ------------------------------------------------------------------
+    async def hit(self, key: str, *rates: RateSpec, cost: int = 1) -> RateLimitResult:
+        """Try to consume ``cost`` from every given rate, atomically.
+
+        When several rates are given, the request is admitted only if *all* of
+        them admit it, and capacity is consumed from all of them or from none.
+
+        Args:
+            key: Who is being limited: a user id, an IP address, an API key...
+            *rates: One or more rate specifications (see :data:`RateSpec`).
+            cost: How much this request consumes. Defaults to 1 (one request);
+                use larger values for weighted limits such as LLM tokens.
+
+        Returns:
+            The combined decision. It never raises on denial; check
+            ``result.allowed`` (or use :meth:`enforce`).
+
+        Raises:
+            ValueError: If ``key`` is empty, no rates are given, or ``cost`` is
+                not between 1 and the smallest rate limit (such a request could
+                never be admitted, which is a programming error rather than a
+                rate limit).
+        """
+        if not key:
+            raise ValueError("key must be a non-empty string")
+        normalized = _normalize_rates(rates)
+        _validate_cost(cost, normalized)
+
+        checks = [Check(self._storage_key(key, rate), rate) for rate in normalized]
+        results = await self._backend.apply(self._algorithm, checks, cost)
+        return _combine(results)
+
+    async def enforce(self, key: str, *rates: RateSpec, cost: int = 1) -> RateLimitResult:
+        """Like :meth:`hit`, but raise when the request is denied.
+
+        Raises:
+            RateLimitExceeded: If the request is denied. The exception carries
+                the result, including ``retry_after``.
+        """
+        result = await self.hit(key, *rates, cost=cost)
+        if not result.allowed:
+            raise RateLimitExceeded(result)
+        return result
+
+    # ------------------------------------------------------------------
+    # Decorator
+    # ------------------------------------------------------------------
+    def limit(
+        self,
+        *rates: RateSpec,
+        key: str | Callable[..., str] | None = None,
+        cost: int = 1,
+    ) -> Callable[[Callable[P, Awaitable[R]]], Callable[P, Awaitable[R]]]:
+        """Decorate an async function so that every call is rate limited.
+
+        Args:
+            *rates: Rate specifications, validated once at decoration time.
+            key: How to identify the caller:
+
+                * ``None``: one shared limit for all calls of the function,
+                  keyed by its qualified name;
+                * a string: a fixed key;
+                * a callable: receives the *same arguments* as the decorated
+                  function and returns the key, e.g.
+                  ``key=lambda user_id, **_: f"user:{user_id}"``.
+            cost: Cost of each call.
+
+        Raises:
+            TypeError: At decoration time, if the function is not ``async``.
+            RateLimitExceeded: At call time, if the limit is exceeded.
+
+        Example:
+            >>> limiter = Limiter()
+            >>> @limiter.limit("5/minute", key=lambda email: f"login:{email}")
+            ... async def send_login_code(email: str) -> None: ...
+        """
+        # Fail fast: a typo in a rate string should break at import time, not
+        # on the first request in production.
+        normalized = _normalize_rates(rates)
+        _validate_cost(cost, normalized)
+
+        def decorator(func: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+            if not inspect.iscoroutinefunction(func):
+                raise TypeError(
+                    f"@limit supports async functions only, got {func!r}; "
+                    "wrap blocking code with asyncio.to_thread() if needed"
+                )
+            static_key = key if isinstance(key, str) else f"{func.__module__}.{func.__qualname__}"
+
+            @functools.wraps(func)
+            async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+                call_key = key(*args, **kwargs) if callable(key) else static_key
+                await self.enforce(call_key, normalized, cost=cost)
+                return await func(*args, **kwargs)
+
+            return wrapper
+
+        return decorator
+
+    # ------------------------------------------------------------------
+    # Internals
+    # ------------------------------------------------------------------
+    def _storage_key(self, key: str, rate: Rate) -> str:
+        """Build the backend key for one (key, rate) pair.
+
+        Layout: ``<prefix>:{<key>}:<algorithm>:<rate>``. The braces form a
+        Redis Cluster *hash tag*: only the part inside them is hashed, so all
+        rates of one key land in the same slot and a compound limit can be
+        checked by a single atomic script. The algorithm name keeps state of
+        different algorithms from being misread after a configuration change.
+        """
+        return f"{self._prefix}:{{{key}}}:{self._algorithm.name}:{rate}"
+
+    def __repr__(self) -> str:
+        return (
+            f"Limiter(backend={self._backend!r}, algorithm={self._algorithm!r}, "
+            f"prefix={self._prefix!r})"
+        )
+
+
+def _normalize_rates(specs: Sequence[RateSpec]) -> tuple[Rate, ...]:
+    """Flatten rate specifications into a tuple of unique rates, keeping order.
+
+    Duplicates are removed because two identical rates would map to the same
+    storage key, and a backend would then evaluate one key twice.
+    """
+    rates: list[Rate] = []
+    for spec in specs:
+        if isinstance(spec, Rate):
+            rates.append(spec)
+        elif isinstance(spec, str):
+            rates.extend(Rate.parse_many(spec))
+        else:
+            for item in spec:
+                if not isinstance(item, Rate):
+                    raise TypeError(f"expected Rate, got {type(item).__name__}")
+                rates.append(item)
+    if not rates:
+        raise ValueError("at least one rate is required")
+    return tuple(dict.fromkeys(rates))
+
+
+def _validate_cost(cost: int, rates: Sequence[Rate]) -> None:
+    """Reject costs that are invalid or could never be admitted."""
+    if isinstance(cost, bool) or not isinstance(cost, int):
+        raise TypeError(f"cost must be an int, got {type(cost).__name__}")
+    if cost < 1:
+        raise ValueError(f"cost must be >= 1, got {cost}")
+    smallest = min(rate.limit for rate in rates)
+    if cost > smallest:
+        raise ValueError(
+            f"cost {cost} exceeds the smallest limit ({smallest}); the request could never pass"
+        )
+
+
+def _combine(results: Sequence[RateLimitResult]) -> RateLimitResult:
+    """Merge per-rate results into the single result returned to the caller.
+
+    The *binding* rate is reported, because that is what a client needs to act on:
+
+    * if any rate denied the request: the denying rate with the longest
+      ``retry_after`` (waiting less than that would be pointless);
+    * otherwise: the rate with the fewest units remaining, i.e. the one
+      that will run out first.
+    """
+    if len(results) == 1:
+        return results[0]
+    denied = [r for r in results if not r.allowed]
+    if denied:
+        return max(denied, key=lambda r: r.retry_after)
+    return min(results, key=lambda r: (r.remaining, -r.reset_after))
