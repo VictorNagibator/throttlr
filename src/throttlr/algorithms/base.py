@@ -72,6 +72,7 @@ class Decision:
             remaining=self.remaining,
             reset_after=self.reset_after,
             retry_after=self.retry_after,
+            rate=rate,
         )
 
 

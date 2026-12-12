@@ -122,3 +122,8 @@ async def test_from_url_owns_and_closes_client(redis_url: str) -> None:
 async def test_clear_on_empty_database(backend: RedisBackend, redis_client: Redis) -> None:
     await backend.clear()
     assert await redis_client.dbsize() == 0
+
+
+async def test_results_carry_their_rate(backend: RedisBackend) -> None:
+    result = await Limiter(backend).hit("u", "100/second; 3/minute")
+    assert result.rate == Rate(3, 60)

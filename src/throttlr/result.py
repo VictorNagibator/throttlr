@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from throttlr.rate import Rate
+
 __all__ = ["RateLimitResult"]
 
 
@@ -25,6 +27,10 @@ class RateLimitResult:
         shadow: True if the limiter runs in shadow mode. ``allowed`` is then
             the *would-be* decision and the request was let through anyway:
             useful for measuring the impact of a new limit before enforcing it.
+        rate: The rate this result describes. For a compound limit it is the
+            *binding* rate (the one that denied the request, or the one
+            closest to running out), which is what HTTP headers report.
+            ``None`` only for results built by hand.
     """
 
     allowed: bool
@@ -33,6 +39,7 @@ class RateLimitResult:
     reset_after: float
     retry_after: float = 0.0
     shadow: bool = False
+    rate: Rate | None = None
 
     def __post_init__(self) -> None:
         # Validate invariants early: a broken result produced by a buggy
