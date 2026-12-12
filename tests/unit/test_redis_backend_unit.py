@@ -1,0 +1,72 @@
+"""RedisBackend behaviour that needs no running Redis server."""
+
+import pytest
+from redis.asyncio import Redis
+
+import throttlr.backends
+from throttlr import BackendError, Limiter, ManualClock, Rate
+from throttlr.algorithms import Decision, State
+from throttlr.backends import RedisBackend
+from throttlr.backends.redis import _load_script_source
+
+
+class CustomAlgorithm:
+    name = "custom"
+
+    def evaluate(self, state: State | None, rate: Rate, cost: int, now: float) -> Decision:
+        raise NotImplementedError
+
+
+def unreachable_client() -> Redis:
+    # Port 1 is reserved and closed: connecting fails immediately.
+    return Redis(host="127.0.0.1", port=1, socket_connect_timeout=0.5)
+
+
+def test_lazy_export() -> None:
+    assert throttlr.backends.RedisBackend is RedisBackend
+
+
+def test_unknown_attribute() -> None:
+    with pytest.raises(AttributeError, match="no attribute 'Nope'"):
+        _ = throttlr.backends.Nope
+
+
+@pytest.mark.parametrize("name", ["fixed_window", "token_bucket"])
+def test_script_is_algorithm_plus_driver(name: str) -> None:
+    source = _load_script_source(name)
+    assert source.index("local function evaluate") < source.index("redis.call('TIME')")
+
+
+async def test_unsupported_algorithm() -> None:
+    limiter = Limiter(RedisBackend(unreachable_client()), CustomAlgorithm())
+    with pytest.raises(ValueError, match="not supported by RedisBackend"):
+        await limiter.hit("u", "1/s")
+
+
+async def test_connection_failure_becomes_backend_error() -> None:
+    limiter = Limiter(RedisBackend(unreachable_client()))
+    with pytest.raises(BackendError, match="token_bucket"):
+        await limiter.hit("u", "1/s")
+
+
+async def test_clear_failure_becomes_backend_error() -> None:
+    with pytest.raises(BackendError, match="clear"):
+        await RedisBackend(unreachable_client()).clear()
+
+
+async def test_does_not_close_a_borrowed_client() -> None:
+    client = unreachable_client()
+    closed = False
+
+    async def fake_aclose(close_connection_pool: bool | None = None) -> None:
+        nonlocal closed
+        closed = True
+
+    client.aclose = fake_aclose  # type: ignore[method-assign]
+    await RedisBackend(client).aclose()
+    assert not closed
+
+
+def test_repr() -> None:
+    assert "time=server" in repr(RedisBackend(unreachable_client()))
+    assert "ManualClock" in repr(RedisBackend(unreachable_client(), clock=ManualClock()))
