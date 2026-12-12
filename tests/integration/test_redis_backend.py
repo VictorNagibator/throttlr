@@ -145,3 +145,17 @@ async def test_reports_test_clock_time(redis_client: Redis) -> None:
     backend = RedisBackend(redis_client, clock=ManualClock(start=123.5))
     outcome = await backend.apply(FixedWindow(), [Check("k", Rate(5, 60))], 1)
     assert outcome.now == 123.5
+
+
+@pytest.mark.parametrize("algorithm", ALGORITHMS)
+async def test_adjust_writes_state_with_an_expiry(
+    backend: RedisBackend, redis_client: Redis, algorithm: Algorithm
+) -> None:
+    # A day-long window: on server time, a shorter one could roll over
+    # between the two calls and (correctly) drop the fixed window refund.
+    check = Check("k", Rate(5, 86_400))
+    charged = await backend.apply(algorithm, [check], 3)
+    refunded = await backend.adjust(algorithm, [check], -2, charged.now)
+    assert refunded.results[0].remaining == 4
+    assert (await backend.apply(algorithm, [check], 4)).results[0].allowed
+    assert await redis_client.pttl("k") > 0

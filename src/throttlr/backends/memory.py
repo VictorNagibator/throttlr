@@ -81,6 +81,27 @@ class MemoryBackend:
         results = [d.to_result(c.rate) for c, d in zip(checks, decisions, strict=True)]
         return Outcome(results, now)
 
+    async def adjust(
+        self,
+        algorithm: Algorithm,
+        checks: Sequence[Check],
+        delta: int,
+        charged_at: float,
+    ) -> Outcome:
+        """Apply a correction to every check and store the result unconditionally."""
+        with self._lock:
+            now = self._clock.now()
+            decisions = []
+            for check in checks:
+                entry = self._data.get(check.key)
+                state = entry[0] if entry is not None and entry[1] > now else None
+                decision = algorithm.adjust(state, check.rate, delta, now, charged_at)
+                self._data[check.key] = (decision.state, now + decision.ttl)
+                decisions.append(decision)
+
+        results = [d.to_result(c.rate) for c, d in zip(checks, decisions, strict=True)]
+        return Outcome(results, now)
+
     async def clear(self) -> None:
         """Forget all stored state."""
         with self._lock:

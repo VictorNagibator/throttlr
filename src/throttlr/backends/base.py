@@ -35,7 +35,7 @@ class Outcome(NamedTuple):
 class Backend(Protocol):
     """Stores algorithm state and applies algorithm transitions atomically.
 
-    The single operation, :meth:`apply`, is where the library's main guarantee
+    The main operation, :meth:`apply`, is where the library's main guarantee
     lives: **all-or-nothing** evaluation of several rates. Implementations must
     ensure that
 
@@ -60,6 +60,33 @@ class Backend(Protocol):
 
         Returns:
             One result per check, in the same order, and the evaluation time.
+
+        Raises:
+            BackendError: If the underlying storage fails.
+        """
+        ...
+
+    async def adjust(
+        self,
+        algorithm: Algorithm,
+        checks: Sequence[Check],
+        delta: int,
+        charged_at: float,
+    ) -> Outcome:
+        """Correct an earlier charge on every check atomically (see ``Algorithm.adjust``).
+
+        Unlike :meth:`apply`, this always commits: corrections describe cost
+        that has already been incurred (or refunded) and cannot be refused.
+
+        Args:
+            algorithm: The algorithm the original charge was made with.
+            checks: The checks of the original charge.
+            delta: Signed cost correction.
+            charged_at: ``Outcome.now`` of the original charge.
+
+        Returns:
+            One result per check describing the quota after the correction,
+            and the evaluation time.
 
         Raises:
             BackendError: If the underlying storage fails.
