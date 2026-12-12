@@ -15,7 +15,7 @@ from hypothesis import strategies as st
 from redis.asyncio import Redis
 
 from throttlr import Limiter, ManualClock, Rate
-from throttlr.algorithms import GCRA, Algorithm, FixedWindow, SlidingWindow, TokenBucket
+from throttlr.algorithms import GCRA, Algorithm, FixedWindow, SlidingLog, SlidingWindow, TokenBucket
 from throttlr.backends import MemoryBackend, RedisBackend
 
 pytestmark = pytest.mark.integration
@@ -34,7 +34,15 @@ traffic = st.lists(
 
 
 @pytest.mark.parametrize(
-    "algorithm", [FixedWindow(), SlidingWindow(), TokenBucket(), GCRA()], ids=lambda a: a.name
+    "algorithm",
+    [
+        FixedWindow(),
+        SlidingWindow(),
+        SlidingLog(),
+        TokenBucket(),
+        GCRA(),
+    ],
+    ids=lambda a: a.name,
 )
 @settings(
     max_examples=75,

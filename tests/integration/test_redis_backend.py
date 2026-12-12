@@ -4,12 +4,12 @@ import pytest
 from redis.asyncio import Redis
 
 from throttlr import Limiter, ManualClock, Rate
-from throttlr.algorithms import GCRA, Algorithm, FixedWindow, SlidingWindow, TokenBucket
+from throttlr.algorithms import GCRA, Algorithm, FixedWindow, SlidingLog, SlidingWindow, TokenBucket
 from throttlr.backends import Backend, Check, RedisBackend
 
 pytestmark = pytest.mark.integration
 
-ALGORITHMS = [FixedWindow(), SlidingWindow(), TokenBucket(), GCRA()]
+ALGORITHMS = [FixedWindow(), SlidingWindow(), SlidingLog(), TokenBucket(), GCRA()]
 
 
 @pytest.fixture

@@ -31,7 +31,16 @@ def test_unknown_attribute() -> None:
         _ = throttlr.backends.Nope
 
 
-@pytest.mark.parametrize("name", ["fixed_window", "gcra", "sliding_window", "token_bucket"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "fixed_window",
+        "gcra",
+        "sliding_log",
+        "sliding_window",
+        "token_bucket",
+    ],
+)
 def test_script_is_algorithm_plus_driver(name: str) -> None:
     source = _load_script_source(name)
     assert source.index("local function evaluate") < source.index("redis.call('TIME')")
