@@ -74,7 +74,7 @@ async def test_login_is_throttled(limiter_factory):
 
 ## What works today
 
-In-process limiting with atomic compound limits, two algorithms and a decorator:
+In-process limiting with atomic compound limits, five algorithms and a decorator:
 
 ```python
 import asyncio
@@ -177,11 +177,25 @@ computed from the request, e.g. to charge by requested LLM tokens. Legacy
 `X-RateLimit-*` headers are one option away. A complete runnable service is in
 [examples/fastapi_app.py](examples/fastapi_app.py).
 
-Pick an algorithm with `Limiter(algorithm=FixedWindow())`. Every algorithm is
-covered by property-based tests that check its mathematical upper bound on
-admitted traffic for thousands of random request patterns, and the Redis
-scripts are checked against the Python reference implementation on random
-traffic (a *parity* test), so the two can never silently diverge.
+### Choosing an algorithm
+
+Pick one with `Limiter(algorithm=GCRA())`. All five work with every backend
+and every feature (compound limits, weighted cost, HTTP headers).
+
+| Algorithm | State per key | Behaviour | Good for |
+|---|---|---|---|
+| `TokenBucket` (default) | 2 numbers | Bursts up to the limit, then a steady rate | General API limits |
+| `GCRA` | 1 number | Identical decisions to the token bucket | The same, with the smallest footprint in Redis |
+| `SlidingWindow` | 3 numbers | Weighted estimate of the last period; no boundary burst | Per-period quotas ("1000/hour") at high volume |
+| `SlidingLog` | up to `limit` entries | Exact: no interval of one period exceeds the limit | Small, strict limits: logins, password resets |
+| `FixedWindow` | 2 numbers | Counter reset at window boundaries; allows 2x bursts at the edge | Cheapest option when edge bursts are acceptable |
+
+Every algorithm is covered by property-based tests that check its guarantee
+for thousands of random request patterns: upper bounds on admitted traffic,
+an honest `retry_after` (waiting exactly that long is enough), and GCRA's
+equivalence to the token bucket. The Redis scripts are checked against the
+Python reference implementation on random traffic (a *parity* test), so the
+two can never silently diverge.
 
 ## Roadmap
 
@@ -189,10 +203,14 @@ traffic (a *parity* test), so the two can never silently diverge.
 - [x] **1. MVP**: `Limiter` with atomic compound limits, in-memory backend, fixed window + token bucket, decorator
 - [x] **2. Redis**: Lua-based backend, server-side time, concurrency and parity tests
 - [x] **3. FastAPI**: dependency + ASGI middleware, IETF `RateLimit` headers
-- [ ] **v0.1.0 on PyPI**
-- [ ] **4. Production features**: GCRA, sliding windows, reservations, shadow mode, failure policy
-- [ ] **5. Quality**: property-based invariants, benchmarks vs. other libraries, docs site
+- [ ] **4. Production features**
+  - [x] GCRA, sliding window counter, sliding log
+  - [ ] reservations for unknown cost
+  - [ ] shadow mode
+  - [ ] failure policy with a circuit breaker
+- [ ] **5. Quality**: benchmarks vs. other libraries, docs site
 - [ ] **6. Extras**: metrics hooks, local deny-cache, Redis Cluster support
+- [ ] **v0.1.0 on PyPI**, once the features above are complete
 
 Design decisions are documented in [docs/design.md](docs/design.md).
 
