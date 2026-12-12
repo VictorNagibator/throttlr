@@ -107,3 +107,18 @@ def test_no_overshoot_under_thread_concurrency(backend: MemoryBackend) -> None:
 
 def test_repr(backend: MemoryBackend) -> None:
     assert "keys=0" in repr(backend)
+
+
+async def test_adjust_commits_every_check_unconditionally(backend: MemoryBackend) -> None:
+    fast, slow = Check("fast", Rate(10, 1)), Check("slow", Rate(2, 100))
+    charged = await backend.apply(TokenBucket(), [fast, slow], 2)
+
+    refunded = await backend.adjust(TokenBucket(), [fast, slow], -1, charged.now)
+    assert [r.remaining for r in refunded.results] == [9, 1]
+
+    # An extra charge is never refused, even when it puts "slow" in debt.
+    extra = await backend.adjust(TokenBucket(), [fast, slow], 5, charged.now)
+    assert all(r.allowed for r in extra.results)
+    assert [r.remaining for r in extra.results] == [4, 0]
+    (denied,) = (await backend.apply(TokenBucket(), [slow], 1)).results
+    assert not denied.allowed

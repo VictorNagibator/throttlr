@@ -34,10 +34,31 @@ local function evaluate(key, limit, period, cost, now)
 
   return {
     allowed = false,
-    remaining = math.floor(tokens + EPSILON),
+    -- An extra charge can push the TAT into debt.
+    remaining = math.max(0, math.floor(tokens + EPSILON)),
     reset_after = debt,
     retry_after = (cost - tokens) * interval,
     fields = {},
     ttl = 0,
+  }
+end
+
+local function adjust(key, limit, period, delta, now, charged_at)
+  local interval = period / limit
+  local tat = now
+  local stored = redis.call('HGET', key, 'tat')
+  if stored then
+    tat = math.max(tonumber(stored), now)
+  end
+  local new_tat = math.max(now, tat + delta * interval)
+  local debt = new_tat - now
+  local tokens = limit - debt / interval
+  return {
+    allowed = true,
+    remaining = math.max(0, math.floor(tokens + EPSILON)),
+    reset_after = debt,
+    retry_after = 0,
+    fields = { 'tat', string.format('%.17g', new_tat) },
+    ttl = debt,
   }
 end

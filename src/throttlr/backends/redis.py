@@ -139,23 +139,22 @@ class RedisBackend:
             ValueError: If the algorithm has no Redis implementation.
             BackendError: If Redis is unreachable or returns an error.
         """
-        script = self._script(algorithm)
-        keys = [check.key for check in checks]
-        args: list[str | int] = [cost, "" if self._clock is None else repr(self._clock.now())]
-        for check in checks:
-            # repr() of a float round-trips exactly; Lua's tonumber() parses it.
-            args += [check.rate.limit, repr(check.rate.period)]
+        return await self._run(algorithm, checks, cost, charged_at="")
 
-        try:
-            reply = await script(keys=keys, args=args)
-        except RedisError as exc:
-            raise BackendError(f"Redis script for {algorithm.name!r} failed: {exc}") from exc
+    async def adjust(
+        self,
+        algorithm: Algorithm,
+        checks: Sequence[Check],
+        delta: int,
+        charged_at: float,
+    ) -> Outcome:
+        """Apply a correction to every check atomically in a single script call.
 
-        results = [
-            self._parse(reply, i * _FIELDS_PER_CHECK, check) for i, check in enumerate(checks)
-        ]
-        # The script appends the time it evaluated at, after the per-check values.
-        return Outcome(results, float(reply[-1]))
+        Raises:
+            ValueError: If the algorithm has no Redis implementation.
+            BackendError: If Redis is unreachable or returns an error.
+        """
+        return await self._run(algorithm, checks, delta, charged_at=repr(charged_at))
 
     async def clear(self) -> None:
         """Delete every key matching ``clear_pattern``.
@@ -194,6 +193,29 @@ class RedisBackend:
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
+    async def _run(
+        self, algorithm: Algorithm, checks: Sequence[Check], amount: int, charged_at: str
+    ) -> Outcome:
+        """Call the algorithm's script; an empty ``charged_at`` means a hit, not an adjustment."""
+        script = self._script(algorithm)
+        keys = [check.key for check in checks]
+        now = "" if self._clock is None else repr(self._clock.now())
+        args: list[str | int] = [amount, now, charged_at]
+        for check in checks:
+            # repr() of a float round-trips exactly; Lua's tonumber() parses it.
+            args += [check.rate.limit, repr(check.rate.period)]
+
+        try:
+            reply = await script(keys=keys, args=args)
+        except RedisError as exc:
+            raise BackendError(f"Redis script for {algorithm.name!r} failed: {exc}") from exc
+
+        results = [
+            self._parse(reply, i * _FIELDS_PER_CHECK, check) for i, check in enumerate(checks)
+        ]
+        # The script appends the time it evaluated at, after the per-check values.
+        return Outcome(results, float(reply[-1]))
+
     def _script(self, algorithm: Algorithm) -> AsyncScript:
         """Return the registered script for ``algorithm``, registering it on first use."""
         script = self._scripts.get(algorithm.name)
