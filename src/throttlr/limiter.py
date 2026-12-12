@@ -103,8 +103,8 @@ class Limiter:
         _validate_cost(cost, normalized)
 
         checks = [Check(self._storage_key(key, rate), rate) for rate in normalized]
-        results = await self._backend.apply(self._algorithm, checks, cost)
-        return _combine(results)
+        outcome = await self._backend.apply(self._algorithm, checks, cost)
+        return _combine(outcome.results)
 
     async def enforce(self, key: str, *rates: RateSpec, cost: int = 1) -> RateLimitResult:
         """Like :meth:`hit`, but raise when the request is denied.

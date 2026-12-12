@@ -9,7 +9,7 @@ from throttlr.algorithms.base import Algorithm
 from throttlr.rate import Rate
 from throttlr.result import RateLimitResult
 
-__all__ = ["Backend", "Check"]
+__all__ = ["Backend", "Check", "Outcome"]
 
 
 class Check(NamedTuple):
@@ -17,6 +17,18 @@ class Check(NamedTuple):
 
     key: str
     rate: Rate
+
+
+class Outcome(NamedTuple):
+    """What a backend reports after applying a transition."""
+
+    #: One result per check, in the order of the checks.
+    results: list[RateLimitResult]
+    #: The backend time the transition was evaluated at. Opaque to callers
+    #: (the Redis backend counts server time from its own epoch) but stable
+    #: within one backend: reservations hand it back later so that a refund
+    #: lands in the window the cost was charged to.
+    now: float
 
 
 @runtime_checkable
@@ -38,7 +50,7 @@ class Backend(Protocol):
         algorithm: Algorithm,
         checks: Sequence[Check],
         cost: int,
-    ) -> list[RateLimitResult]:
+    ) -> Outcome:
         """Evaluate all checks atomically and commit only if all admit the request.
 
         Args:
@@ -47,7 +59,7 @@ class Backend(Protocol):
             cost: Cost of the request, already validated by the caller.
 
         Returns:
-            One result per check, in the same order.
+            One result per check, in the same order, and the evaluation time.
 
         Raises:
             BackendError: If the underlying storage fails.

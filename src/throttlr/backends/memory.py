@@ -13,9 +13,8 @@ import threading
 from collections.abc import Sequence
 
 from throttlr.algorithms.base import Algorithm, State
-from throttlr.backends.base import Check
+from throttlr.backends.base import Check, Outcome
 from throttlr.clock import Clock, MonotonicClock
-from throttlr.result import RateLimitResult
 
 __all__ = ["MemoryBackend"]
 
@@ -57,7 +56,7 @@ class MemoryBackend:
         algorithm: Algorithm,
         checks: Sequence[Check],
         cost: int,
-    ) -> list[RateLimitResult]:
+    ) -> Outcome:
         """Evaluate all checks and commit their new state only if all admit the request."""
         with self._lock:
             now = self._clock.now()
@@ -79,7 +78,8 @@ class MemoryBackend:
             if self._ops % self._sweep_every == 0:
                 self._sweep(now)
 
-        return [d.to_result(c.rate) for c, d in zip(checks, decisions, strict=True)]
+        results = [d.to_result(c.rate) for c, d in zip(checks, decisions, strict=True)]
+        return Outcome(results, now)
 
     async def clear(self) -> None:
         """Forget all stored state."""
