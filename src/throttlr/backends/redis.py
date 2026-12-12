@@ -24,7 +24,7 @@ from redis.commands.core import AsyncScript
 from redis.exceptions import RedisError
 
 from throttlr.algorithms.base import Algorithm
-from throttlr.backends.base import Check
+from throttlr.backends.base import Check, Outcome
 from throttlr.clock import Clock
 from throttlr.exceptions import BackendError
 from throttlr.result import RateLimitResult
@@ -132,7 +132,7 @@ class RedisBackend:
         algorithm: Algorithm,
         checks: Sequence[Check],
         cost: int,
-    ) -> list[RateLimitResult]:
+    ) -> Outcome:
         """Evaluate and commit all checks atomically in a single script call.
 
         Raises:
@@ -151,7 +151,11 @@ class RedisBackend:
         except RedisError as exc:
             raise BackendError(f"Redis script for {algorithm.name!r} failed: {exc}") from exc
 
-        return [self._parse(reply, i * _FIELDS_PER_CHECK, check) for i, check in enumerate(checks)]
+        results = [
+            self._parse(reply, i * _FIELDS_PER_CHECK, check) for i, check in enumerate(checks)
+        ]
+        # The script appends the time it evaluated at, after the per-check values.
+        return Outcome(results, float(reply[-1]))
 
     async def clear(self) -> None:
         """Delete every key matching ``clear_pattern``.

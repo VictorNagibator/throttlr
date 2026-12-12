@@ -29,7 +29,9 @@ def test_rejects_invalid_sweep_interval() -> None:
 
 async def test_commits_state_between_calls(backend: MemoryBackend) -> None:
     check = Check("k", Rate(2, 10))
-    first, second, third = [(await backend.apply(FixedWindow(), [check], 1))[0] for _ in range(3)]
+    first, second, third = [
+        (await backend.apply(FixedWindow(), [check], 1)).results[0] for _ in range(3)
+    ]
     assert (first.remaining, second.remaining) == (1, 0)
     assert not third.allowed
 
@@ -39,17 +41,23 @@ async def test_compound_is_all_or_nothing(backend: MemoryBackend) -> None:
     # Exhaust the slow rate; the fast one still has 9 tokens.
     await backend.apply(TokenBucket(), [fast, slow], 1)
     # Denied by "slow": "fast" must NOT be charged.
-    results = await backend.apply(TokenBucket(), [fast, slow], 1)
+    results = (await backend.apply(TokenBucket(), [fast, slow], 1)).results
     assert [r.allowed for r in results] == [True, False]
     fast_only = await backend.apply(TokenBucket(), [fast], 1)
-    assert fast_only[0].remaining == 8  # 10 - 1 (first call) - 1 (this call)
+    assert fast_only.results[0].remaining == 8  # 10 - 1 (first call) - 1 (this call)
+
+
+async def test_reports_evaluation_time(backend: MemoryBackend, clock: ManualClock) -> None:
+    clock.advance(42)
+    outcome = await backend.apply(FixedWindow(), [Check("k", Rate(1, 10))], 1)
+    assert outcome.now == 42
 
 
 async def test_state_expires(backend: MemoryBackend, clock: ManualClock) -> None:
     check = Check("k", Rate(1, 10))
     await backend.apply(FixedWindow(), [check], 1)
     clock.advance(10)
-    (result,) = await backend.apply(FixedWindow(), [check], 1)
+    (result,) = (await backend.apply(FixedWindow(), [check], 1)).results
     assert result.allowed
 
 
@@ -72,7 +80,7 @@ async def test_clear(backend: MemoryBackend) -> None:
 async def test_no_overshoot_under_asyncio_concurrency(backend: MemoryBackend) -> None:
     check = Check("k", Rate(100, 60))
     results = await asyncio.gather(*(backend.apply(TokenBucket(), [check], 1) for _ in range(1000)))
-    assert sum(r[0].allowed for r in results) == 100
+    assert sum(r.results[0].allowed for r in results) == 100
 
 
 def test_no_overshoot_under_thread_concurrency(backend: MemoryBackend) -> None:
@@ -84,7 +92,7 @@ def test_no_overshoot_under_thread_concurrency(backend: MemoryBackend) -> None:
         nonlocal allowed
         # Each thread runs its own event loop against the shared backend.
         for _ in range(50):
-            (result,) = asyncio.run(backend.apply(FixedWindow(), [check], 1))
+            (result,) = asyncio.run(backend.apply(FixedWindow(), [check], 1)).results
             if result.allowed:
                 with counter_lock:
                     allowed += 1

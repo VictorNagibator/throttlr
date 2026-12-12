@@ -12,13 +12,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from throttlr.backends.base import Backend, Check
+from throttlr.backends.base import Backend, Check, Outcome
 from throttlr.backends.memory import MemoryBackend
 
 if TYPE_CHECKING:
     from throttlr.backends.redis import RedisBackend
 
-__all__ = ["Backend", "Check", "MemoryBackend", "RedisBackend"]
+__all__ = ["Backend", "Check", "MemoryBackend", "Outcome", "RedisBackend"]
 
 
 def __getattr__(name: str) -> object:

@@ -16,8 +16,9 @@
 --   field/value pairs to store on commit), ttl (seconds)
 --
 -- Reply: 4 values per key: allowed (0/1), remaining (int), reset_after and
--- retry_after. The last two are strings: Redis truncates Lua numbers to
--- integers in replies, and sub-second precision matters here.
+-- retry_after, then the time the script evaluated at. Durations and time are
+-- strings: Redis truncates Lua numbers to integers in replies, and sub-second
+-- precision matters here.
 
 -- Server time is counted from 2025-01-01T00:00:00Z instead of the Unix epoch.
 -- Times are doubles, and their precision shrinks as they grow: at ~1.7e9 s
@@ -68,4 +69,5 @@ for i = 1, #KEYS do
   reply[#reply + 1] = string.format('%.17g', d.reset_after)
   reply[#reply + 1] = string.format('%.17g', d.retry_after)
 end
+reply[#reply + 1] = string.format('%.17g', now)
 return reply

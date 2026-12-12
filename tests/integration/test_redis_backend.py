@@ -39,7 +39,7 @@ async def test_compound_denial_writes_nothing(
     await backend.apply(algorithm, [fast, slow], 1)
     before = await redis_client.hgetall(fast.key)
 
-    results = await backend.apply(algorithm, [fast, slow], 1)
+    results = (await backend.apply(algorithm, [fast, slow], 1)).results
 
     assert [r.allowed for r in results] == [True, False]
     assert await redis_client.hgetall(fast.key) == before
@@ -130,3 +130,18 @@ async def test_clear_on_empty_database(backend: RedisBackend, redis_client: Redi
 async def test_results_carry_their_rate(backend: RedisBackend) -> None:
     result = await Limiter(backend).hit("u", "100/second; 3/minute")
     assert result.rate == Rate(3, 60)
+
+
+async def test_reports_server_time_from_its_epoch(
+    backend: RedisBackend, redis_client: Redis
+) -> None:
+    outcome = await backend.apply(FixedWindow(), [Check("k", Rate(5, 60))], 1)
+    seconds, micros = await redis_client.time()
+    # Same instant, counted from 2025-01-01T00:00:00Z instead of 1970.
+    assert outcome.now == pytest.approx(seconds + micros / 1e6 - 1_735_689_600, abs=1)
+
+
+async def test_reports_test_clock_time(redis_client: Redis) -> None:
+    backend = RedisBackend(redis_client, clock=ManualClock(start=123.5))
+    outcome = await backend.apply(FixedWindow(), [Check("k", Rate(5, 60))], 1)
+    assert outcome.now == 123.5
