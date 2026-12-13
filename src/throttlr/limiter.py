@@ -193,7 +193,8 @@ class Limiter:
             BackendError: If the backend fails and ``on_backend_error`` is
                 ``"raise"`` (:class:`~throttlr.CircuitOpenError` while the
                 circuit breaker is open).
-            ValueError: If ``key`` is empty, no rates are given, or ``cost`` is
+            ValueError: If ``key`` is empty or starts with ``}`` (which would
+                break the Redis Cluster hash tag), no rates are given, or ``cost`` is
                 not between 1 and the smallest rate limit (such a request could
                 never be admitted, which is a programming error rather than a
                 rate limit).
@@ -332,6 +333,11 @@ class Limiter:
         """Validate the arguments of a call and build its checks."""
         if not key:
             raise ValueError("key must be a non-empty string")
+        if key[0] == "}":
+            # "<prefix>:{}..." would be an empty hash tag: Redis Cluster would
+            # hash each storage key whole, scattering the rates of one call
+            # over several slots.
+            raise ValueError(f"key must not start with '}}', got {key!r}")
         normalized = _normalize_rates(rates)
         _validate_cost(cost, normalized)
         return [Check(self._storage_key(key, rate), rate) for rate in normalized]

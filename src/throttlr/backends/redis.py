@@ -10,6 +10,11 @@ single-threaded script execution rules out races between concurrent clients.
 Supported servers: Redis 6+ and compatible forks (Valkey, KeyDB, Dragonfly
 with Lua enabled). The scripts read ``TIME``, which needs script effects
 replication: the default since Redis 5.
+
+Redis Cluster works too, with a ``redis.asyncio.RedisCluster`` client: the
+limiter puts the caller's key in a hash tag (``throttlr:{user:42}:...``), so
+every rate of one call lives in the same slot and one script still decides
+them all atomically.
 """
 
 from __future__ import annotations
@@ -22,9 +27,9 @@ from importlib.resources import files
 from types import TracebackType
 from typing import Any, NamedTuple
 
-from redis.asyncio import Redis
+from redis.asyncio import Redis, RedisCluster
 from redis.client import NEVER_DECODE
-from redis.exceptions import NoScriptError, RedisError
+from redis.exceptions import NoScriptError, RedisClusterException, RedisError
 
 from throttlr.algorithms.base import Algorithm
 from throttlr.backends.base import Check, Outcome
@@ -43,6 +48,10 @@ _SCRIPTS = {
     "sliding_window": "sliding_window.lua",
     "token_bucket": "token_bucket.lua",
 }
+
+# Everything redis-py raises for a failed call. Cluster client errors such as
+# "all keys must map to the same key slot" do not derive from RedisError.
+_REDIS_ERRORS = (RedisError, RedisClusterException)
 
 # Values returned per check by _main.lua.
 _FIELDS_PER_CHECK = 4
@@ -70,8 +79,9 @@ class RedisBackend:
     """Distributed storage on Redis.
 
     Args:
-        client: An ``redis.asyncio.Redis`` client. The backend does not close
-            a client it was given; the caller owns it.
+        client: A ``redis.asyncio.Redis`` client, or a
+            ``redis.asyncio.RedisCluster`` client for Redis Cluster. The
+            backend does not close a client it was given; the caller owns it.
         clock: **For tests only.** When set, the scripts use this clock instead
             of the Redis server time, which makes Redis decisions reproducible
             and comparable with :class:`~throttlr.backends.MemoryBackend`.
@@ -87,6 +97,13 @@ class RedisBackend:
             limiter = Limiter(backend)
             ...
             await backend.aclose()
+
+    Example:
+        Redis Cluster, from the address of any node:
+
+        .. code-block:: python
+
+            backend = RedisBackend.from_url("redis://node-1:6379", cluster=True)
 
     Note:
         Under high concurrency use a ``BlockingConnectionPool``. redis-py's
@@ -105,7 +122,7 @@ class RedisBackend:
 
     def __init__(
         self,
-        client: Redis,
+        client: Redis | RedisCluster,
         *,
         clock: Clock | None = None,
         clear_pattern: str = "throttlr:*",
@@ -124,6 +141,7 @@ class RedisBackend:
         cls,
         url: str,
         *,
+        cluster: bool = False,
         clock: Clock | None = None,
         **client_kwargs: Any,  # noqa: ANN401 - forwarded verbatim to redis-py
     ) -> RedisBackend:
@@ -131,11 +149,19 @@ class RedisBackend:
 
         Args:
             url: Redis URL, e.g. ``redis://localhost:6379/0`` or ``rediss://...`` for TLS.
+                For a cluster, the address of any node: the client discovers
+                the others.
+            cluster: Connect to Redis Cluster with a ``RedisCluster`` client.
             clock: See the class docstring. Tests only.
-            **client_kwargs: Passed to ``redis.asyncio.Redis.from_url``
-                (timeouts, pool size, ...).
+            **client_kwargs: Passed to ``Redis.from_url`` or
+                ``RedisCluster.from_url`` (timeouts, pool size, ...).
         """
-        backend = cls(Redis.from_url(url, **client_kwargs), clock=clock)
+        client: Redis | RedisCluster = (
+            RedisCluster.from_url(url, **client_kwargs)
+            if cluster
+            else Redis.from_url(url, **client_kwargs)
+        )
+        backend = cls(client, clock=clock)
         backend._owns_client = True
         return backend
 
@@ -172,7 +198,8 @@ class RedisBackend:
         """Delete every key matching ``clear_pattern``.
 
         Uses ``SCAN`` + ``UNLINK`` in batches rather than ``KEYS`` + ``DEL``, so
-        it never blocks Redis, even with millions of keys.
+        it never blocks Redis, even with millions of keys. On a cluster it
+        scans every primary.
         """
         try:
             batch: list[Any] = []
@@ -183,7 +210,7 @@ class RedisBackend:
                     batch.clear()
             if batch:
                 await self._client.unlink(*batch)
-        except RedisError as exc:
+        except _REDIS_ERRORS as exc:
             raise BackendError(f"failed to clear Redis keys: {exc}") from exc
 
     async def aclose(self) -> None:
@@ -222,7 +249,7 @@ class RedisBackend:
                 reply = await self._eval("EVALSHA", script.sha, keys, args)
             except NoScriptError:
                 reply = await self._eval("EVAL", script.source, keys, args)
-        except RedisError as exc:
+        except _REDIS_ERRORS as exc:
             raise BackendError(f"Redis script for {algorithm.name!r} failed: {exc}") from exc
 
         values = struct.unpack(f"<{_FIELDS_PER_CHECK * len(checks) + 1}d", reply)
@@ -240,7 +267,7 @@ class RedisBackend:
         """
         # evalsha() takes no options, so the generic (untyped) entry point it
         # wraps is called directly to pass NEVER_DECODE.
-        reply: bytes = await self._client.execute_command(  # type: ignore[no-untyped-call]
+        reply: bytes = await self._client.execute_command(
             command, script, len(keys), *keys, args, **{NEVER_DECODE: True}
         )
         return reply

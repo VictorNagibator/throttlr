@@ -8,13 +8,17 @@ Where Redis comes from, in order of preference:
 
 If neither works the tests are skipped, unless ``THROTTLR_REQUIRE_REDIS`` is
 set, which CI does, so integration tests can never be skipped silently there.
+
+Redis Cluster tests need a running cluster at ``THROTTLR_REDIS_CLUSTER_URL``
+(any node). They are skipped without one, unless
+``THROTTLR_REQUIRE_REDIS_CLUSTER`` is set, as in the CI job that starts one.
 """
 
 import os
 from collections.abc import AsyncIterator, Iterator
 
 import pytest
-from redis.asyncio import BlockingConnectionPool, Redis
+from redis.asyncio import BlockingConnectionPool, Redis, RedisCluster
 
 
 @pytest.fixture(scope="session")
@@ -55,3 +59,25 @@ async def redis_client(redis_url: str) -> AsyncIterator[Redis]:
         yield client
     finally:
         await client.aclose(close_connection_pool=True)
+
+
+@pytest.fixture(scope="session")
+def cluster_url() -> str:
+    """The address of any node of a running Redis Cluster."""
+    url = os.environ.get("THROTTLR_REDIS_CLUSTER_URL", "")
+    if not url:
+        if os.environ.get("THROTTLR_REQUIRE_REDIS_CLUSTER"):
+            pytest.fail("THROTTLR_REQUIRE_REDIS_CLUSTER is set, THROTTLR_REDIS_CLUSTER_URL is not")
+        pytest.skip("Redis Cluster is not available: set THROTTLR_REDIS_CLUSTER_URL")
+    return url
+
+
+@pytest.fixture
+async def cluster_client(cluster_url: str) -> AsyncIterator[RedisCluster]:
+    """A cluster client on an empty cluster (every primary flushed)."""
+    client = RedisCluster.from_url(cluster_url)
+    await client.flushall(target_nodes=RedisCluster.PRIMARIES)
+    try:
+        yield client
+    finally:
+        await client.aclose()
