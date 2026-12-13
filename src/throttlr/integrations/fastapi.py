@@ -54,6 +54,9 @@ class RateLimit:
             share one counter between all routes using the same rates.
         headers: Header style, see :mod:`throttlr.headers`.
 
+    With a limiter in shadow mode the dependency never raises and adds no
+    headers; the endpoint still receives the (would-be) decision.
+
     Note:
         Headers on admitted requests are added to FastAPI's temporary
         response, which FastAPI merges into the final response *unless the
@@ -94,6 +97,11 @@ class RateLimit:
         cost = self._cost if isinstance(self._cost, int) else await _resolve(self._cost, request)
 
         result = await self._limiter.hit(key, self._rates, cost=cost)
+        if result.shadow:
+            # No 429 and no headers: quota headers would make well-behaved
+            # clients slow down, enforcing the limit by other means and
+            # skewing what shadow mode is there to measure.
+            return result
         headers = rate_limit_headers(result, self._rates, self._headers)
 
         if not result.allowed:

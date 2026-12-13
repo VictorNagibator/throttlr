@@ -111,6 +111,9 @@ class RateLimitMiddleware:
         exempt: Optional predicate; matching requests are not limited
             (health checks, metrics endpoints...).
         headers: Header style, see :mod:`throttlr.headers`.
+
+    With a limiter in shadow mode every request passes untouched: no ``429``
+    and no headers.
     """
 
     def __init__(
@@ -149,6 +152,10 @@ class RateLimitMiddleware:
         key = await _resolve(self._key, request)
         cost = self._cost if isinstance(self._cost, int) else await _resolve(self._cost, request)
         result = await self._limiter.hit(key, self._rates, cost=cost)
+        if result.shadow:
+            # Let everything through untouched, see RateLimit.__call__.
+            await self._app(scope, receive, send)
+            return
         headers = rate_limit_headers(result, self._rates, self._headers)
 
         if not result.allowed:
