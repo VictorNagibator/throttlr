@@ -96,6 +96,20 @@ path = "src/throttlr/__init__.py"
 [tool.hatch.build.targets.wheel]
 packages = ["src/throttlr"]
 
+# The source distribution carries what is needed to build, test and read the
+# package, not the repository's CI, editor and tooling configuration.
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/tests",
+    "/examples",
+    "/docs",
+    "/mkdocs.yml",
+    "/CHANGELOG.md",
+    "/README.md",
+    "/LICENSE",
+]
+
 # =============================================================================
 # Ruff: linter + formatter
 # =============================================================================
