@@ -1,23 +1,22 @@
 -- Sliding window counter. Mirrors throttlr/algorithms/sliding_window.py line
 -- by line; the parity tests check that both give identical decisions.
 --
--- Hash fields: w = window index (floor(now / period)), c = cost used in that
--- window, p = cost used in the window before it.
+-- State: { window index (floor(now / period)), cost used in that window,
+-- cost used in the window before it }.
 
 -- Same tolerance as throttlr.algorithms.base.EPSILON.
 local EPSILON = 1e-9
 
 -- Return window, current, previous with the stored counters rolled forward.
-local function roll(key, period, now)
+local function roll(state, period, now)
   local window = math.floor(now / period)
   local current, previous = 0, 0
-  local stored = redis.call('HMGET', key, 'w', 'c', 'p')
-  if stored[1] then
-    local stored_window = tonumber(stored[1])
+  if state then
+    local stored_window = state[1]
     if stored_window == window then
-      current, previous = tonumber(stored[2]), tonumber(stored[3])
+      current, previous = state[2], state[3]
     elseif stored_window == window - 1 then
-      previous = tonumber(stored[2])
+      previous = state[2]
     end
   end
   return window, current, previous
@@ -28,16 +27,8 @@ local function estimate_of(current, previous, elapsed, period)
   return previous * weight + current
 end
 
-local function state_fields(window, current, previous)
-  return {
-    'w', string.format('%.17g', window),
-    'c', string.format('%.17g', current),
-    'p', string.format('%.17g', previous),
-  }
-end
-
-local function evaluate(key, limit, period, cost, now)
-  local window, current, previous = roll(key, period, now)
+local function evaluate(state, limit, period, cost, now)
+  local window, current, previous = roll(state, period, now)
   local elapsed = math.min(period, math.max(0, now - window * period))
   local estimate = estimate_of(current, previous, elapsed, period)
 
@@ -49,7 +40,7 @@ local function evaluate(key, limit, period, cost, now)
       remaining = math.max(0, math.floor(limit - estimate - cost + EPSILON)),
       reset_after = reset_after,
       retry_after = 0,
-      fields = state_fields(window, current, previous),
+      state = { window, current, previous },
       ttl = reset_after,
     }
   end
@@ -74,13 +65,13 @@ local function evaluate(key, limit, period, cost, now)
     remaining = math.max(0, math.floor(limit - estimate + EPSILON)),
     reset_after = reset_after,
     retry_after = math.max(0, retry_after),
-    fields = {},
+    state = nil,
     ttl = 0,
   }
 end
 
-local function adjust(key, limit, period, delta, now, charged_at)
-  local window, current, previous = roll(key, period, now)
+local function adjust(state, limit, period, delta, now, charged_at)
+  local window, current, previous = roll(state, period, now)
   local charged_window = math.floor(charged_at / period)
   if delta >= 0 then
     current = current + delta
@@ -105,7 +96,7 @@ local function adjust(key, limit, period, delta, now, charged_at)
     remaining = math.max(0, math.floor(limit - estimate + EPSILON)),
     reset_after = reset_after,
     retry_after = 0,
-    fields = state_fields(window, current, previous),
+    state = { window, current, previous },
     ttl = reset_after,
   }
 end

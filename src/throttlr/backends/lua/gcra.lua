@@ -1,19 +1,18 @@
 -- GCRA. Mirrors throttlr/algorithms/gcra.py line by line; the parity tests
 -- check that both give identical decisions.
 --
--- Hash field: tat = theoretical arrival time after the last committed request.
+-- State: { theoretical arrival time (TAT) after the last committed request }.
 
 -- Same tolerance as throttlr.algorithms.base.EPSILON.
 local EPSILON = 1e-9
 
-local function evaluate(key, limit, period, cost, now)
+local function evaluate(state, limit, period, cost, now)
   local interval = period / limit -- seconds of debt one unit of cost adds
 
   -- A TAT in the past is no debt at all.
   local tat = now
-  local stored = redis.call('HGET', key, 'tat')
-  if stored then
-    tat = math.max(tonumber(stored), now)
+  if state then
+    tat = math.max(state[1], now)
   end
   local debt = tat - now
   local tokens = limit - debt / interval
@@ -27,7 +26,7 @@ local function evaluate(key, limit, period, cost, now)
       remaining = math.floor(left + EPSILON),
       reset_after = reset_after,
       retry_after = 0,
-      fields = { 'tat', string.format('%.17g', new_tat) },
+      state = { new_tat },
       ttl = reset_after,
     }
   end
@@ -38,17 +37,16 @@ local function evaluate(key, limit, period, cost, now)
     remaining = math.max(0, math.floor(tokens + EPSILON)),
     reset_after = debt,
     retry_after = (cost - tokens) * interval,
-    fields = {},
+    state = nil,
     ttl = 0,
   }
 end
 
-local function adjust(key, limit, period, delta, now, charged_at)
+local function adjust(state, limit, period, delta, now, charged_at)
   local interval = period / limit
   local tat = now
-  local stored = redis.call('HGET', key, 'tat')
-  if stored then
-    tat = math.max(tonumber(stored), now)
+  if state then
+    tat = math.max(state[1], now)
   end
   local new_tat = math.max(now, tat + delta * interval)
   local debt = new_tat - now
@@ -58,7 +56,7 @@ local function adjust(key, limit, period, delta, now, charged_at)
     remaining = math.max(0, math.floor(tokens + EPSILON)),
     reset_after = debt,
     retry_after = 0,
-    fields = { 'tat', string.format('%.17g', new_tat) },
+    state = { new_tat },
     ttl = debt,
   }
 end

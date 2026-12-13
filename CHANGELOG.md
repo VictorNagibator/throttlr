@@ -71,6 +71,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- `RedisBackend` stores each state as packed little-endian doubles in a plain string
+  key (one `GET`, one `SET ... PX`) instead of a hash, and exchanges script arguments and
+  replies as packed doubles instead of text. Server time per decision is about 15% lower,
+  60% lower for a full sliding log. Keys written by 0.0.1 are hashes and fail with
+  `WRONGTYPE`: clear them with `RedisBackend.clear()` when upgrading.
 - Rate strings are parsed once and cached, making a hit on the memory backend about 40%
   faster.
 - `Backend.apply()` returns an `Outcome` with the results and the backend time of the

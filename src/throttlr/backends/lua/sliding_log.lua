@@ -1,28 +1,23 @@
 -- Sliding log. Mirrors throttlr/algorithms/sliding_log.py line by line; the
 -- parity tests check that both give identical decisions.
 --
--- Hash field: log = space-separated "time cost time cost ..." of the logged
--- requests still inside the window, oldest first. A string rather than a
--- sorted set keeps every algorithm on the same HSET-based driver, and the
--- log never holds more than `limit` entries anyway.
+-- State: { time, cost, time, cost, ... } of the logged requests still inside
+-- the window, oldest first. A flat list rather than a sorted set keeps every
+-- algorithm on the same driver, and the log never holds more than `limit`
+-- entries anyway.
 
 -- Same tolerance as throttlr.algorithms.base.EPSILON.
 local EPSILON = 1e-9
 
--- Parse the stored log into parallel arrays, dropping entries that have
+-- Split the stored log into parallel arrays, dropping entries that have
 -- left the window.
-local function live_entries(key, period, now)
+local function live_entries(state, period, now)
   local times, costs = {}, {}
-  local stored = redis.call('HGET', key, 'log')
-  if stored then
-    local values = {}
-    for value in string.gmatch(stored, '%S+') do
-      values[#values + 1] = tonumber(value)
-    end
-    for i = 1, #values, 2 do
-      if now - values[i] + EPSILON < period then
-        times[#times + 1] = values[i]
-        costs[#costs + 1] = values[i + 1]
+  if state then
+    for i = 1, #state, 2 do
+      if now - state[i] + EPSILON < period then
+        times[#times + 1] = state[i]
+        costs[#costs + 1] = state[i + 1]
       end
     end
   end
@@ -48,18 +43,19 @@ local function log_now(times, costs, now, cost)
   end
 end
 
-local function log_fields(times, costs)
-  local parts = {}
+-- Flatten the parallel arrays back into a state. An empty log is stored as an
+-- empty state: it must overwrite the old one.
+local function log_state(times, costs)
+  local state = {}
   for i = 1, #times do
-    parts[#parts + 1] = string.format('%.17g', times[i])
-    parts[#parts + 1] = string.format('%.17g', costs[i])
+    state[2 * i - 1] = times[i]
+    state[2 * i] = costs[i]
   end
-  -- An empty log is stored as an empty string: it must overwrite the old one.
-  return { 'log', table.concat(parts, ' ') }
+  return state
 end
 
-local function evaluate(key, limit, period, cost, now)
-  local times, costs = live_entries(key, period, now)
+local function evaluate(state, limit, period, cost, now)
+  local times, costs = live_entries(state, period, now)
   local used = sum(costs)
 
   if used + cost <= limit then
@@ -69,7 +65,7 @@ local function evaluate(key, limit, period, cost, now)
       remaining = limit - used - cost,
       reset_after = period,
       retry_after = 0,
-      fields = log_fields(times, costs),
+      state = log_state(times, costs),
       ttl = period,
     }
   end
@@ -88,13 +84,13 @@ local function evaluate(key, limit, period, cost, now)
     remaining = math.max(0, limit - used),
     reset_after = math.max(0, times[#times] + period - now),
     retry_after = math.max(0, retry_after),
-    fields = {},
+    state = nil,
     ttl = 0,
   }
 end
 
-local function adjust(key, limit, period, delta, now, charged_at)
-  local times, costs = live_entries(key, period, now)
+local function adjust(state, limit, period, delta, now, charged_at)
+  local times, costs = live_entries(state, period, now)
   if delta > 0 then
     log_now(times, costs, now, delta)
   elseif delta < 0 then
@@ -122,7 +118,7 @@ local function adjust(key, limit, period, delta, now, charged_at)
     remaining = math.max(0, limit - used),
     reset_after = reset_after,
     retry_after = 0,
-    fields = log_fields(times, costs),
+    state = log_state(times, costs),
     ttl = reset_after,
   }
 end
