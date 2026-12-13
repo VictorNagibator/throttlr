@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import inspect
+import logging
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from typing import ParamSpec, TypeAlias, TypeVar
 
@@ -17,6 +19,10 @@ from throttlr.reservation import PendingReservation, Reservation
 from throttlr.result import RateLimitResult
 
 __all__ = ["Limiter", "RateSpec"]
+
+#: Would-be denials of a limiter in shadow mode are logged here, at WARNING.
+#: A dedicated logger, so it can be routed or silenced on its own.
+shadow_logger = logging.getLogger("throttlr.shadow")
 
 #: Anything that describes one or more rates: a :class:`Rate`, a string such
 #: as ``"10/s"`` or ``"10/s; 1000/day"``, or an iterable of rates (e.g. the
@@ -38,6 +44,20 @@ class Limiter:
             choice: smooth, no boundary bursts, tolerant of short spikes.
         prefix: Namespace for storage keys, so several limiters (or several
             applications) can share one Redis without collisions.
+        shadow: Run the full algorithm and count requests as usual, but never
+            block: results carry the would-be verdict in ``allowed`` and have
+            ``shadow=True``; :meth:`enforce`, :meth:`limit`, ``async with
+            reserve(...)`` and the HTTP integrations let every request through,
+            and each would-be denial is logged to the ``throttlr.shadow``
+            logger. Use it to measure a new limit on live traffic before
+            enforcing it.
+
+    Note:
+        A shadow limiter stores state exactly like an enforcing one, under the
+        same keys. Counters therefore evolve as if the limit were enforced (a
+        would-be denial charges nothing), and switching ``shadow`` off later
+        keeps them. Give a shadow limiter its own ``prefix`` if it shares a
+        backend with an enforcing limiter that checks the same keys and rates.
 
     Example:
         >>> import asyncio
@@ -47,7 +67,7 @@ class Limiter:
         (True, 1)
     """
 
-    __slots__ = ("_algorithm", "_backend", "_prefix")
+    __slots__ = ("_algorithm", "_backend", "_prefix", "_shadow")
 
     def __init__(
         self,
@@ -55,6 +75,7 @@ class Limiter:
         algorithm: Algorithm | None = None,
         *,
         prefix: str = "throttlr",
+        shadow: bool = False,
     ) -> None:
         # Braces would break the Redis Cluster hash tag built in _storage_key.
         if not prefix or "{" in prefix or "}" in prefix:
@@ -62,6 +83,7 @@ class Limiter:
         self._backend: Backend = backend if backend is not None else MemoryBackend()
         self._algorithm: Algorithm = algorithm if algorithm is not None else TokenBucket()
         self._prefix = prefix
+        self._shadow = shadow
 
     @property
     def backend(self) -> Backend:
@@ -72,6 +94,11 @@ class Limiter:
     def algorithm(self) -> Algorithm:
         """The algorithm in use."""
         return self._algorithm
+
+    @property
+    def shadow(self) -> bool:
+        """Whether the limiter runs in shadow mode (counts, but never blocks)."""
+        return self._shadow
 
     # ------------------------------------------------------------------
     # Core API
@@ -90,7 +117,9 @@ class Limiter:
 
         Returns:
             The combined decision. It never raises on denial; check
-            ``result.allowed`` (or use :meth:`enforce`).
+            ``result.allowed`` (or use :meth:`enforce`). In shadow mode
+            ``allowed`` is the would-be verdict and ``result.shadow`` is true:
+            a caller that blocks on ``allowed`` itself must check ``shadow`` too.
 
         Raises:
             ValueError: If ``key`` is empty, no rates are given, or ``cost`` is
@@ -100,17 +129,19 @@ class Limiter:
         """
         checks = self._checks(key, rates, cost)
         outcome = await self._backend.apply(self._algorithm, checks, cost)
-        return _combine(outcome.results)
+        result = self._combine(outcome.results)
+        self._log_shadow_denial(key, result)
+        return result
 
     async def enforce(self, key: str, *rates: RateSpec, cost: int = 1) -> RateLimitResult:
         """Like :meth:`hit`, but raise when the request is denied.
 
         Raises:
             RateLimitExceeded: If the request is denied. The exception carries
-                the result, including ``retry_after``.
+                the result, including ``retry_after``. Never in shadow mode.
         """
         result = await self.hit(key, *rates, cost=cost)
-        if not result.allowed:
+        if not result.allowed and not result.shadow:
             raise RateLimitExceeded(result)
         return result
 
@@ -136,7 +167,9 @@ class Limiter:
         Returns:
             Something to ``await`` (for a :class:`~throttlr.reservation.Reservation`
             that may be denied) or to use with ``async with`` (raises
-            :class:`~throttlr.RateLimitExceeded` on denial).
+            :class:`~throttlr.RateLimitExceeded` on denial, except in shadow
+            mode, where the body runs and ``commit`` of a would-be denial
+            charges nothing).
 
         Raises:
             ValueError: Immediately, for the same invalid arguments as :meth:`hit`.
@@ -145,14 +178,16 @@ class Limiter:
 
         async def make() -> Reservation:
             outcome = await self._backend.apply(self._algorithm, checks, cost)
+            result = self._combine(outcome.results)
+            self._log_shadow_denial(key, result)
             return Reservation(
                 backend=self._backend,
                 algorithm=self._algorithm,
                 checks=checks,
                 estimate=cost,
-                result=_combine(outcome.results),
+                result=result,
                 charged_at=outcome.now,
-                combine=_combine,
+                combine=self._combine,
             )
 
         return PendingReservation(make)
@@ -182,7 +217,8 @@ class Limiter:
 
         Raises:
             TypeError: At decoration time, if the function is not ``async``.
-            RateLimitExceeded: At call time, if the limit is exceeded.
+            RateLimitExceeded: At call time, if the limit is exceeded (never
+                in shadow mode).
 
         Example:
             >>> limiter = Limiter()
@@ -223,6 +259,22 @@ class Limiter:
         _validate_cost(cost, normalized)
         return [Check(self._storage_key(key, rate), rate) for rate in normalized]
 
+    def _combine(self, results: Sequence[RateLimitResult]) -> RateLimitResult:
+        """Merge per-rate results and mark them as shadow results if needed."""
+        result = _combine(results)
+        return dataclasses.replace(result, shadow=True) if self._shadow else result
+
+    @staticmethod
+    def _log_shadow_denial(key: str, result: RateLimitResult) -> None:
+        """Record a request that a shadow limiter let through but would have denied."""
+        if result.shadow and not result.allowed:
+            shadow_logger.warning(
+                "shadow mode: would deny key=%r rate=%s retry_after=%.3fs",
+                key,
+                result.rate,
+                result.retry_after,
+            )
+
     def _storage_key(self, key: str, rate: Rate) -> str:
         """Build the backend key for one (key, rate) pair.
 
@@ -237,7 +289,7 @@ class Limiter:
     def __repr__(self) -> str:
         return (
             f"Limiter(backend={self._backend!r}, algorithm={self._algorithm!r}, "
-            f"prefix={self._prefix!r})"
+            f"prefix={self._prefix!r}, shadow={self._shadow!r})"
         )
 
 

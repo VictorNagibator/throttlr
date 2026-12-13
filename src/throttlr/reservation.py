@@ -13,6 +13,10 @@ front, so concurrent requests see it at once, and corrects it later::
 A reservation that is never committed keeps its estimate: if the handler
 crashed halfway, the work may well have happened, so this is the safe default.
 Call :meth:`Reservation.cancel` when it is known that nothing was consumed.
+
+With a limiter in shadow mode, ``async with`` never raises: a would-be denial
+runs the body anyway, charges nothing (as enforcement would), and its
+``commit`` is a no-op.
 """
 
 from __future__ import annotations
@@ -37,7 +41,8 @@ class Reservation:
     Attributes:
         estimate: The cost charged up front.
         result: The decision on the estimate. If it was denied, nothing was
-            charged and there is nothing to commit.
+            charged and there is nothing to commit (in shadow mode, ``commit``
+            and ``cancel`` are then accepted and do nothing).
     """
 
     __slots__ = (
@@ -94,13 +99,14 @@ class Reservation:
             actual: The real cost, ``0`` or more. It may exceed the limit.
 
         Returns:
-            The quota after the correction (``allowed`` is always ``True``).
+            The quota after the correction (``allowed`` is always ``True``),
+            or, for a would-be denial in shadow mode, :attr:`result` unchanged.
 
         Raises:
             TypeError: If ``actual`` is not an int.
             ValueError: If ``actual`` is negative.
-            RuntimeError: If the reservation was denied, or already committed
-                or cancelled.
+            RuntimeError: If the reservation was denied (outside shadow mode),
+                or already committed or cancelled.
             BackendError: If the storage fails. The reservation stays open,
                 so the commit can be retried.
         """
@@ -109,6 +115,11 @@ class Reservation:
         if actual < 0:
             raise ValueError(f"actual must be >= 0, got {actual}")
         if not self.result.allowed:
+            if self.result.shadow:
+                # Shadow mode let the work run although enforcement would not
+                # have. Charging it now would make the counters diverge from
+                # the enforced world they simulate, so the commit does nothing.
+                return self.result
             raise RuntimeError("the reservation was denied: nothing was charged, nothing to commit")
         if self._settled:
             raise RuntimeError("the reservation is already settled")
@@ -141,8 +152,8 @@ class PendingReservation:
       that may be denied: check ``reservation.allowed``.
     * ``async with limiter.reserve(...) as reservation:`` raises
       :class:`~throttlr.RateLimitExceeded` on denial, so the body only runs
-      with the estimate charged. Leaving the block without committing keeps
-      the estimate.
+      with the estimate charged (in shadow mode it always runs). Leaving the
+      block without committing keeps the estimate.
     """
 
     __slots__ = ("_make",)
@@ -157,7 +168,7 @@ class PendingReservation:
 
     async def __aenter__(self) -> Reservation:
         reservation = await self._make()
-        if not reservation.allowed:
+        if not reservation.allowed and not reservation.result.shadow:
             raise RateLimitExceeded(reservation.result)
         return reservation
 
