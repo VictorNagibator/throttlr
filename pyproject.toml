@@ -12,7 +12,7 @@ authors = [{ name = "Viktor Donskoi" }]
 requires-python = ">=3.10"
 keywords = ["rate-limit", "rate-limiting", "throttling", "redis", "fastapi", "asyncio", "gcra", "llm"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
     "Framework :: AsyncIO",
     "Framework :: FastAPI",
     "Intended Audience :: Developers",
