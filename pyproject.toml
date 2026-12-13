@@ -38,6 +38,8 @@ redis = [
 ]
 fastapi = ["starlette>=0.40"]
 starlette = ["starlette>=0.40"]
+prometheus = ["prometheus-client>=0.20"]
+opentelemetry = ["opentelemetry-api>=1.25"]
 
 [project.urls]
 Homepage = "https://github.com/VictorNagibator/throttlr"
@@ -76,6 +78,9 @@ test = [
     "testcontainers[redis]>=4.8",
     "fastapi>=0.115",
     "httpx>=0.28",
+    "prometheus-client>=0.20",
+    "opentelemetry-api>=1.25",
+    "opentelemetry-sdk>=1.25",
 ]
 
 # =============================================================================
