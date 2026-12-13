@@ -1,6 +1,7 @@
 name: Release
 
-# Pushing a tag like v0.1.0 builds the package and publishes it to PyPI.
+# Pushing a tag like v0.1.0 builds the package, publishes it to PyPI and
+# creates a GitHub release with the matching CHANGELOG section.
 on:
   push:
     tags: ["v*"]
@@ -15,6 +16,18 @@ jobs:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv build
+      # A version on PyPI can never be replaced, so refuse to publish when the
+      # tag and the version in src/throttlr/__init__.py disagree.
+      - name: Check that the tag matches the package version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [ ! -f "dist/throttlr-${version}-py3-none-any.whl" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match the built package:"
+            ls dist/
+            exit 1
+          fi
+      - name: Check that the CHANGELOG has a section for this version
+        run: grep -q "^## \[${GITHUB_REF_NAME#v}\]" CHANGELOG.md
       - uses: actions/upload-artifact@v7
         with:
           name: dist
@@ -36,3 +49,28 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  github-release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      # The release notes are the CHANGELOG section of this version: from its
+      # heading up to the next "## [" heading or the link definitions.
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v heading="## [${version}]" '
+            index($0, heading) == 1 { found = 1; next }
+            found && (/^## \[/ || /^\[[^]]+\]: /) { exit }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file notes.md
