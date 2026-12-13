@@ -19,6 +19,22 @@ uv run pytest --cov
 
 CI runs the same commands on Python 3.10–3.14.
 
+## Documentation
+
+The site in `docs/` is built with MkDocs Material; the API reference is
+generated from docstrings by mkdocstrings.
+
+```bash
+uv run mkdocs serve           # live preview at http://127.0.0.1:8000
+uv run mkdocs build --strict  # what CI runs: broken links fail the build
+```
+
+Docstrings may use reST cross-references (``:class:`~throttlr.Limiter` ``),
+``::`` literal blocks and ``.. code-block::``: `docs/_ext/griffe_rest.py`
+turns them into Markdown for the site. A new public object needs a `:::` entry
+on one of the pages in `docs/reference/`. Pushes to `main` deploy the site to
+GitHub Pages.
+
 ## Conventions
 
 ### Commits: [Conventional Commits](https://www.conventionalcommits.org/)

@@ -8,6 +8,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Documentation site (MkDocs Material, API reference generated from docstrings), built
+  in strict mode on pull requests and deployed to GitHub Pages from `main`.
 - Failure policy: `Limiter(..., on_backend_error="allow" | "deny" | "raise")` decides what
   happens when the backend fails (default `"raise"`). Results decided by the policy have
   `degraded=True`, `remaining=0`, and get no quota headers from the HTTP integrations.

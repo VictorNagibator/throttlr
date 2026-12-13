@@ -1,11 +1,14 @@
 # throttlr
 
 [![CI](https://github.com/VictorNagibator/throttlr/actions/workflows/ci.yml/badge.svg)](https://github.com/VictorNagibator/throttlr/actions/workflows/ci.yml)
+[![Docs](https://img.shields.io/badge/docs-victornagibator.github.io%2Fthrottlr-blue)](https://victornagibator.github.io/throttlr/)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-blue)](https://www.python.org/)
 [![Typed](https://img.shields.io/badge/typing-mypy%20strict-informational)](https://mypy.readthedocs.io/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **Async-first, distributed rate limiting for Python services and LLM-era APIs.**
+
+**Documentation: [victornagibator.github.io/throttlr](https://victornagibator.github.io/throttlr/)**
 
 > **Status: pre-alpha.** The core value types are in place and the API below
 > is the *target design*: it is being implemented milestone by milestone (see
@@ -327,9 +330,9 @@ two can never silently diverge.
   - [x] reservations for unknown cost
   - [x] shadow mode
   - [x] failure policy with a circuit breaker
-- [ ] **5. Quality**
+- [x] **5. Quality**
   - [x] benchmarks vs. other libraries
-  - [ ] docs site
+  - [x] [docs site](https://victornagibator.github.io/throttlr/)
 - [ ] **6. Extras**: metrics hooks, local deny-cache, Redis Cluster support
 - [ ] **v0.1.0 on PyPI**, once the features above are complete
 
@@ -346,6 +349,7 @@ uv run pre-commit install    # lint + format on every commit
 uv run pytest --cov          # tests with coverage (threshold: 90%); Redis tests need Docker
 uv run mypy                  # strict type checking
 uv run ruff check . && uv run ruff format --check .
+uv run mkdocs serve          # docs site with live reload at http://127.0.0.1:8000
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for conventions (Conventional Commits, docstrings, tests).
