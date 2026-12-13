@@ -120,6 +120,49 @@ decision at the limiter level (default: `"raise"`, so nobody gets a silent
 behaviour they did not choose). A circuit breaker stops hammering a dead
 backend and probes it periodically.
 
+**Consequences.**
+
+* Only `BackendError` triggers the policy. A `ValueError` for a bad argument,
+  a cancellation or a bug in a custom backend propagates unchanged: those are
+  not outages, and swallowing them would hide them.
+* A result produced by the policy has `degraded=True`. The quota is unknown,
+  so it reports nothing it cannot back up: `limit` is that of the most
+  restrictive rate, `remaining` is `0`, `reset_after` is `0`. A fail-closed
+  result asks the client to come back when the backend is probed again: the
+  rest of the breaker's cooldown, or a full cooldown if the circuit is not
+  open yet. `enforce()`, the decorator and `async with reserve(...)` treat a
+  degraded denial like any other (`RateLimitExceeded`).
+* The HTTP integrations send no quota headers for a degraded result (they
+  would be invented) but keep `429` with `Retry-After` for a degraded denial.
+* Reservations: a fail-open reservation charged nothing, so its `commit()` is
+  a no-op (as for a shadow would-be denial); a fail-closed one is denied. A
+  failing `commit()` of a real reservation always raises `BackendError` and
+  stays open for a retry: the policy decides admissions, and a commit is not
+  one.
+* `CircuitBreaker(failure_threshold=5, recovery_timeout=10.0, clock=...)`:
+  after `failure_threshold` *consecutive* `BackendError`s the circuit opens and
+  calls fail at once with `CircuitOpenError` (a `BackendError`, so the policy
+  handles it like any outage) without touching the backend. After
+  `recovery_timeout` seconds one call is let through as a probe (half-open)
+  while the others still fail fast; its success closes the circuit, its
+  failure reopens it for another cooldown. A cancelled probe counts as
+  neither. Commits go through the breaker too: it protects the backend from
+  every call.
+* Every limiter has a breaker, its own by default. Several limiters that share
+  a backend should share one breaker (`breaker=`), so that one opened circuit
+  covers them all. The breaker takes a `Clock`, so tests drive it with
+  `ManualClock`. In-process state is enough: each process judges for itself
+  whether it can reach the backend.
+* Logging goes to the `throttlr.failure` logger: each real backend failure the
+  policy absorbs at WARNING, with the exception; breaker transitions at
+  WARNING (open) and INFO (half-open, closed). Calls short-circuited by an
+  open circuit are not logged one by one: during an outage that would flood
+  the logs with the same message.
+* Shadow mode and the policy are independent. A degraded result of a shadow
+  limiter has `shadow=True` too, so a fail-closed denial lets the request
+  through like any would-be denial; `"raise"` still raises. A shadow limiter
+  meant to be harmless should use `on_backend_error="allow"`.
+
 ## D7. Shadow mode
 
 **Context.** Introducing a limit on a live system is risky: you don't know how

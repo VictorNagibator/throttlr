@@ -102,7 +102,9 @@ class RateLimit:
             # clients slow down, enforcing the limit by other means and
             # skewing what shadow mode is there to measure.
             return result
-        headers = rate_limit_headers(result, self._rates, self._headers)
+        # A degraded result's quota is unknown: send Retry-After at most.
+        style = None if result.degraded else self._headers
+        headers = rate_limit_headers(result, self._rates, style)
 
         if not result.allowed:
             raise HTTPException(status_code=429, detail="Too Many Requests", headers=headers)
