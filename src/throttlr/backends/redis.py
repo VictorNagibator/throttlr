@@ -210,11 +210,13 @@ class RedisBackend:
         except RedisError as exc:
             raise BackendError(f"Redis script for {algorithm.name!r} failed: {exc}") from exc
 
+        # One space-separated string (bytes unless decode_responses=True).
+        values = reply.split()
         results = [
-            self._parse(reply, i * _FIELDS_PER_CHECK, check) for i, check in enumerate(checks)
+            self._parse(values, i * _FIELDS_PER_CHECK, check) for i, check in enumerate(checks)
         ]
         # The script appends the time it evaluated at, after the per-check values.
-        return Outcome(results, float(reply[-1]))
+        return Outcome(results, float(values[-1]))
 
     def _script(self, algorithm: Algorithm) -> AsyncScript:
         """Return the registered script for ``algorithm``, registering it on first use."""
@@ -230,15 +232,15 @@ class RedisBackend:
         return script
 
     @staticmethod
-    def _parse(reply: list[Any], offset: int, check: Check) -> RateLimitResult:
-        """Turn one check's slice of the script reply into a result.
+    def _parse(values: list[Any], offset: int, check: Check) -> RateLimitResult:
+        """Turn one check's slice of the split script reply into a result.
 
-        ``float()`` accepts both ``bytes`` and ``str``, so this works whether or
-        not the client was created with ``decode_responses=True``.
+        ``int()`` and ``float()`` accept both ``bytes`` and ``str``, so this
+        works whether or not the client was created with ``decode_responses=True``.
         """
-        allowed, remaining, reset_after, retry_after = reply[offset : offset + _FIELDS_PER_CHECK]
+        allowed, remaining, reset_after, retry_after = values[offset : offset + _FIELDS_PER_CHECK]
         return RateLimitResult(
-            allowed=bool(allowed),
+            allowed=allowed in (b"1", "1"),
             limit=check.rate.limit,
             remaining=int(remaining),
             reset_after=float(reset_after),
