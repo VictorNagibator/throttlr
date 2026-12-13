@@ -1,5 +1,6 @@
 # throttlr
 
+[![PyPI](https://img.shields.io/pypi/v/throttlr)](https://pypi.org/project/throttlr/)
 [![CI](https://github.com/VictorNagibator/throttlr/actions/workflows/ci.yml/badge.svg)](https://github.com/VictorNagibator/throttlr/actions/workflows/ci.yml)
 [![Docs](https://img.shields.io/badge/docs-victornagibator.github.io%2Fthrottlr-blue)](https://victornagibator.github.io/throttlr/)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-blue)](https://www.python.org/)
@@ -10,9 +11,9 @@
 
 **Documentation: [victornagibator.github.io/throttlr](https://victornagibator.github.io/throttlr/)**
 
-> **Status: pre-alpha.** The core value types are in place and the API below
-> is the *target design*: it is being implemented milestone by milestone (see
-> [Roadmap](#roadmap)). Feedback on the design is very welcome.
+> **Status: alpha.** Everything documented here is implemented and tested,
+> but the API may still change before 1.0. Feedback is very welcome: please
+> [open an issue](https://github.com/VictorNagibator/throttlr/issues).
 
 ---
 
@@ -28,7 +29,7 @@ the baseline. It focuses on the problems you only meet **in production**:
 | **Cost is unknown upfront.** An LLM call should be limited by *tokens*, but you only know the real count after the response. | **Reservations**: reserve an estimate, then `commit(actual)`. The difference is refunded or charged, atomically. |
 | **New limits are scary to roll out.** Too strict, and you cut off real users. | **Shadow mode**: evaluate and report every decision without enforcing it. Measure first, then flip the switch. |
 | **Redis goes down.** Should every request fail? | **Explicit failure policy** (fail-open / fail-closed) with a circuit breaker, plus a **local deny-cache** so already-blocked clients don't hit Redis at all during an attack. |
-| **Time makes tests slow and flaky.** | **Injectable clock** and a shipped **pytest plugin**, so you can test your limits in microseconds with exact assertions. |
+| **Time makes tests slow and flaky.** | **Injectable clock**: `ManualClock` moves only when a test says so, so you can test your limits in microseconds with exact assertions. |
 | **Limits are invisible.** | **Hooks** report every decision, with ready-made **Prometheus and OpenTelemetry** metrics. |
 
 Also: **zero required dependencies**, `mypy --strict` clean with `py.typed`,
@@ -36,46 +37,18 @@ server-side time in Redis (immune to clock skew between hosts), standard
 `RateLimit-*` / `Retry-After` headers, and five algorithms behind one interface:
 fixed window, sliding window counter, sliding log, token bucket and **GCRA**.
 
-## Target API
+## Installation
 
-```python
-from throttlr import Limiter, Rate
-from throttlr.backends import RedisBackend
-
-limiter = Limiter(
-    backend=RedisBackend.from_url("redis://localhost:6379"),
-    on_backend_error="allow",  # fail-open: availability over strictness
-)
-
-# Compound limit, checked atomically: either both rates are charged or neither.
-result = await limiter.hit("user:42", Rate.parse_many("10/second; 1000/day"))
-if not result.allowed:
-    print(f"slow down, retry in {result.retry_after:.1f}s")
-
-# Reservations: limit an LLM endpoint by tokens without knowing the count upfront.
-tokens = Rate.parse("200000/minute")
-async with limiter.reserve("team:7", tokens, cost=4_000) as reservation:
-    response = await llm.complete(prompt)
-    await reservation.commit(response.usage.total_tokens)  # refund or top up the difference
-
-# Shadow mode: see what *would* be blocked before enforcing anything.
-shadow = Limiter(backend=..., shadow=True)
+```bash
+pip install throttlr                  # in-process limits, no dependencies
+pip install "throttlr[redis]"         # limits shared through Redis, Valkey or Redis Cluster
+pip install "throttlr[fastapi]"       # FastAPI dependency and ASGI middleware
+pip install "throttlr[prometheus]"    # or "throttlr[opentelemetry]": metrics
 ```
 
-Testing your own code:
+Python 3.10 or newer.
 
-```python
-from throttlr import ManualClock
-
-
-async def test_login_is_throttled(limiter_factory):
-    clock = ManualClock()
-    limiter = limiter_factory(clock=clock)
-    ...
-    clock.advance(60)  # no sleep(): the test runs instantly
-```
-
-## What works today
+## Quick start
 
 In-process limiting with atomic compound limits, five algorithms and a decorator:
 
@@ -341,6 +314,29 @@ computed from the request, e.g. to charge by requested LLM tokens. Legacy
 `X-RateLimit-*` headers are one option away. A complete runnable service is in
 [examples/fastapi_app.py](examples/fastapi_app.py).
 
+### Testing your limits
+
+Nothing reads the clock behind your back: give the memory backend a
+`ManualClock` and move time yourself, without `sleep()`:
+
+```python
+from throttlr import Limiter, ManualClock
+from throttlr.backends import MemoryBackend
+
+
+async def test_login_is_throttled() -> None:
+    clock = ManualClock()
+    limiter = Limiter(MemoryBackend(clock=clock))
+    for _ in range(5):
+        await limiter.enforce("login:ann@example.com", "5/minute")
+
+    denied = await limiter.hit("login:ann@example.com", "5/minute")
+    assert denied.retry_after == 12.0  # decisions are exact
+
+    clock.advance(12)  # the test runs in microseconds
+    assert (await limiter.hit("login:ann@example.com", "5/minute")).allowed
+```
+
 ### Choosing an algorithm
 
 Pick one with `Limiter(algorithm=GCRA())`. All five work with every backend
@@ -379,7 +375,7 @@ two can never silently diverge.
   - [x] metrics hooks (Prometheus, OpenTelemetry)
   - [x] local deny-cache
   - [x] Redis Cluster support
-- [ ] **v0.1.0 on PyPI**, once the features above are complete
+- [x] **v0.1.0 on PyPI**
 
 Design decisions are documented in [docs/design.md](docs/design.md).
 Benchmarks against `limits` are in [docs/benchmarks.md](docs/benchmarks.md).

@@ -5,10 +5,6 @@
 throttlr needs Python 3.10 or newer. The core has no dependencies; Redis and
 the web framework integrations are extras.
 
-!!! note
-    throttlr is not on PyPI yet. Until v0.1.0, install it from GitHub:
-    `pip install "throttlr[redis] @ git+https://github.com/VictorNagibator/throttlr"`.
-
 === "pip"
 
     ```bash

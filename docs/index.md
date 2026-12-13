@@ -2,10 +2,10 @@
 
 **Async-first, distributed rate limiting for Python services and LLM-era APIs.**
 
-!!! warning "Pre-alpha"
-    throttlr is not on PyPI yet and its API may still change. Everything
-    documented here is implemented and tested; v0.1.0 follows once the
-    [roadmap](https://github.com/VictorNagibator/throttlr#roadmap) is complete.
+!!! note "Alpha"
+    Everything documented here is implemented and tested, but the API may
+    still change before 1.0. Feedback is welcome in the
+    [issue tracker](https://github.com/VictorNagibator/throttlr/issues).
 
 Python already has solid rate limiters: several algorithms, Redis storage,
 FastAPI integration. throttlr does all of that too, and treats it as the

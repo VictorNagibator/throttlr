@@ -344,10 +344,8 @@ stack.
 * Doubles are exact, so the parity test (D11) is unaffected, and an
   integration test checks that the stored bytes are exactly the `State` the
   Python algorithm returns.
-* State is no longer readable with `redis-cli HGETALL`. Decode it with
+* State is not readable with `redis-cli HGETALL`. Decode it with
   `struct.unpack(f"<{len(raw) // 8}d", raw)`.
-* Keys written by earlier versions are hashes and make the scripts fail with
-  `WRONGTYPE`: clear them (`RedisBackend.clear()`) when upgrading from 0.0.1.
 
 ## D19. Hooks: one event per operation, synchronous, dependency-free
 
