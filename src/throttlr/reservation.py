@@ -59,6 +59,7 @@ class Reservation:
         "_charged_at",
         "_checks",
         "_combine",
+        "_committing",
         "_deny_cache",
         "_hooks",
         "_key",
@@ -93,6 +94,8 @@ class Reservation:
         self._deny_cache = deny_cache
         # A denied or degraded reservation charged nothing: it starts out settled.
         self._settled = not result.allowed or result.degraded
+        # True while a commit awaits the backend, see commit().
+        self._committing = False
         self.estimate = estimate
         self.result = result
 
@@ -127,7 +130,8 @@ class Reservation:
             TypeError: If ``actual`` is not an int.
             ValueError: If ``actual`` is negative.
             RuntimeError: If the reservation was denied (outside shadow mode),
-                or already committed or cancelled.
+                already committed or cancelled, or another ``commit`` or
+                ``cancel`` of it is still in progress.
             BackendError: If the storage fails, whatever the failure policy
                 (it decides admissions, and a commit is not one). The
                 reservation stays open, so the commit can be retried.
@@ -150,7 +154,13 @@ class Reservation:
             return self.result
         if self._settled:
             raise RuntimeError("the reservation is already settled")
+        if self._committing:
+            # Two corrections in flight would both apply: two cancel() calls
+            # would refund the estimate twice, handing out capacity that
+            # other requests already paid for.
+            raise RuntimeError("a commit or cancel of this reservation is already in progress")
 
+        self._committing = True
         start = time.perf_counter()
         try:
             outcome = await self._breaker.call(
@@ -161,6 +171,8 @@ class Reservation:
         except BackendError as exc:
             self._report(actual, None, exc, time.perf_counter() - start)
             raise
+        finally:
+            self._committing = False
         # Only after the backend succeeded: a failed commit can be retried.
         self._settled = True
         if self._deny_cache is not None:

@@ -1,5 +1,6 @@
 """Reservations: charge an estimate, then commit the real cost."""
 
+import asyncio
 from collections.abc import Sequence
 
 import pytest
@@ -12,6 +13,7 @@ from throttlr import (
     ManualClock,
     MemoryBackend,
     RateLimitExceeded,
+    RateLimitResult,
     Reservation,
 )
 from throttlr.backends import Check, Outcome
@@ -172,6 +174,34 @@ async def test_failed_commit_can_be_retried() -> None:
         await reservation.commit(10)
     assert not reservation.settled
     assert (await reservation.commit(10)).remaining == 90
+
+
+class SlowBackend(MemoryBackend):
+    """Yields to the event loop before every adjustment, like a network call."""
+
+    async def adjust(
+        self, algorithm: Algorithm, checks: Sequence[Check], delta: int, charged_at: float
+    ) -> Outcome:
+        await asyncio.sleep(0)
+        return await super().adjust(algorithm, checks, delta, charged_at)
+
+
+async def test_concurrent_commits_apply_only_once() -> None:
+    limiter = Limiter(SlowBackend(clock=ManualClock()))
+    await limiter.hit("team", TOKENS, cost=50)  # another request's charge
+    reservation = await limiter.reserve("team", TOKENS, cost=40)
+
+    first, second = await asyncio.gather(
+        reservation.cancel(), reservation.cancel(), return_exceptions=True
+    )
+
+    assert isinstance(first, RateLimitResult)
+    assert first.remaining == 50
+    assert isinstance(second, RuntimeError)
+    assert "in progress" in str(second)
+    assert reservation.settled
+    # Refunded once: the other request's 50 tokens stay charged.
+    assert (await limiter.hit("team", TOKENS)).remaining == 49
 
 
 async def test_repr(limiter: Limiter) -> None:
