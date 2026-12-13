@@ -127,7 +127,32 @@ many legitimate users you will block.
 
 **Decision.** `Limiter(shadow=True)` runs the full algorithm, records the
 would-be decision in `RateLimitResult` (`shadow=True`, `allowed` is the real
-verdict), emits metrics, but never blocks.
+verdict), logs every would-be denial to the `throttlr.shadow` logger, but
+never blocks: `enforce()`, the decorator, `async with reserve(...)` and the
+HTTP integrations let every request through.
+
+**Consequences.**
+
+* State is stored exactly as when enforcing, under the same keys. A would-be
+  denial charges nothing, as a real denial would, so the counters simulate the
+  enforced system rather than the unthrottled one; the verdicts match what
+  enforcement would decide, request by request (a unit test checks this).
+  Turning shadow mode off continues from the same counters. A shadow limiter
+  that shares a backend with an enforcing one over the same keys and rates
+  needs its own `prefix`.
+* `allowed` keeps the real verdict, so code that calls `hit()` and blocks on
+  `allowed` itself has to check `shadow` as well. The alternative, reporting
+  `allowed=True` in shadow mode, would hide the very thing being measured
+  from the caller and from anything built on the result.
+* The HTTP integrations send no `429` *and no quota headers* in shadow mode.
+  A client that honours `RateLimit: r=0` would slow down, which enforces the
+  limit by other means and makes the measurement look better than it is.
+* A shadow reservation that would have been denied runs its body (that is
+  the point), charges nothing, and its `commit()` is a no-op: charging the
+  work afterwards would make the counters diverge from the enforced system.
+* Logging is the only signal for now. A callback for metrics belongs to the
+  general metrics hooks (roadmap stage 6), so shadow mode gets no API of its
+  own that those hooks would later duplicate.
 
 ## D8. Results mirror the IETF RateLimit headers
 

@@ -8,6 +8,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Shadow mode: `Limiter(..., shadow=True)` runs the full algorithm and stores state as
+  usual but never blocks. Results keep the would-be verdict in `allowed` and have
+  `shadow=True`; `enforce()`, `@limit`, `async with reserve(...)`, the FastAPI dependency
+  and the middleware let every request through, without `429` or quota headers. Each
+  would-be denial is logged to the `throttlr.shadow` logger at WARNING. `Limiter.shadow`
+  tells which mode a limiter is in.
 - Reservations for costs known only after the work, such as LLM tokens:
   `async with limiter.reserve(key, rates, cost=estimate) as r: ... await r.commit(actual)`.
   The correction is atomic across all rates, extra cost is charged into debt, refunds go

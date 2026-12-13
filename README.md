@@ -163,6 +163,50 @@ Refunds go back where the cost was charged: windowed algorithms and the
 sliding log never let a late refund inflate a later window. Property tests
 replay reservations with late, out-of-order commits to check this.
 
+### Shadow mode: measure a limit before enforcing it
+
+A new limit on live traffic is a guess about how many legitimate users it
+will block. Run it in shadow mode first:
+
+```python
+import asyncio
+import logging
+from throttlr import Limiter
+
+logging.basicConfig(level=logging.WARNING)
+limiter = Limiter(shadow=True)
+
+
+async def main() -> None:
+    for _ in range(3):
+        result = await limiter.enforce("user:42", "2/minute")  # never raises
+    print(result.allowed, result.shadow)  # False True
+
+
+asyncio.run(main())
+# WARNING:throttlr.shadow:shadow mode: would deny key='user:42' rate=2/m retry_after=30.000s
+```
+
+The limiter runs the full algorithm and stores state as usual, but nothing is
+blocked: `enforce()`, `@limiter.limit`, `async with limiter.reserve(...)`, the
+FastAPI dependency and the middleware let every request through, and the HTTP
+integrations send neither `429` nor quota headers (which would make clients
+slow down and skew the measurement). Results keep the real verdict in
+`allowed` and are marked `shadow=True`; every would-be denial is logged to
+the `throttlr.shadow` logger.
+
+A would-be denial charges nothing, exactly like a real one, so the counters
+evolve as if the limit were enforced, and flipping `shadow` off continues from
+the same state. To roll out one new limit next to enforced ones, give it its
+own shadow limiter on the same backend:
+
+```python
+shadow = Limiter(backend, shadow=True)
+
+@app.post("/v1/generate", dependencies=[Depends(RateLimit(shadow, "20/minute"))])
+async def generate() -> dict[str, str]: ...
+```
+
 ### FastAPI and Starlette
 
 `pip install "throttlr[fastapi]"`. Per-route limits are dependencies; a global
@@ -247,7 +291,7 @@ two can never silently diverge.
 - [ ] **4. Production features**
   - [x] GCRA, sliding window counter, sliding log
   - [x] reservations for unknown cost
-  - [ ] shadow mode
+  - [x] shadow mode
   - [ ] failure policy with a circuit breaker
 - [ ] **5. Quality**: benchmarks vs. other libraries, docs site
 - [ ] **6. Extras**: metrics hooks, local deny-cache, Redis Cluster support
