@@ -22,6 +22,7 @@ runs the body anyway, charges nothing (as enforcement would), and its
 
 from __future__ import annotations
 
+import time
 from collections.abc import Awaitable, Callable, Generator, Sequence
 from types import TracebackType
 from typing import Any
@@ -29,7 +30,8 @@ from typing import Any
 from throttlr.algorithms.base import Algorithm
 from throttlr.backends.base import Backend, Check
 from throttlr.breaker import CircuitBreaker
-from throttlr.exceptions import RateLimitExceeded
+from throttlr.exceptions import BackendError, RateLimitExceeded
+from throttlr.hooks import Hook, LimitEvent, emit
 from throttlr.result import RateLimitResult
 
 __all__ = ["PendingReservation", "Reservation"]
@@ -56,6 +58,8 @@ class Reservation:
         "_charged_at",
         "_checks",
         "_combine",
+        "_hooks",
+        "_key",
         "_settled",
         "estimate",
         "result",
@@ -72,6 +76,8 @@ class Reservation:
         result: RateLimitResult,
         charged_at: float,
         combine: Callable[[Sequence[RateLimitResult]], RateLimitResult],
+        hooks: Sequence[Hook] = (),
+        key: str = "",
     ) -> None:
         self._backend = backend
         self._algorithm = algorithm
@@ -79,6 +85,8 @@ class Reservation:
         self._checks = tuple(checks)
         self._charged_at = charged_at
         self._combine = combine
+        self._hooks = tuple(hooks)
+        self._key = key
         # A denied or degraded reservation charged nothing: it starts out settled.
         self._settled = not result.allowed or result.degraded
         self.estimate = estimate
@@ -129,22 +137,31 @@ class Reservation:
                 # Shadow mode let the work run although enforcement would not
                 # have. Charging it now would make the counters diverge from
                 # the enforced world they simulate, so the commit does nothing.
+                self._report(actual, self.result, None, 0.0)
                 return self.result
             raise RuntimeError("the reservation was denied: nothing was charged, nothing to commit")
         if self.result.degraded:
             # Admitted while the backend was down: nothing to correct.
+            self._report(actual, self.result, None, 0.0)
             return self.result
         if self._settled:
             raise RuntimeError("the reservation is already settled")
 
-        outcome = await self._breaker.call(
-            lambda: self._backend.adjust(
-                self._algorithm, self._checks, actual - self.estimate, self._charged_at
+        start = time.perf_counter()
+        try:
+            outcome = await self._breaker.call(
+                lambda: self._backend.adjust(
+                    self._algorithm, self._checks, actual - self.estimate, self._charged_at
+                )
             )
-        )
+        except BackendError as exc:
+            self._report(actual, None, exc, time.perf_counter() - start)
+            raise
         # Only after the backend succeeded: a failed commit can be retried.
         self._settled = True
-        return self._combine(outcome.results)
+        result = self._combine(outcome.results)
+        self._report(actual, result, None, time.perf_counter() - start)
+        return result
 
     async def cancel(self) -> RateLimitResult:
         """Refund the whole estimate: nothing was consumed after all.
@@ -152,6 +169,28 @@ class Reservation:
         Same as ``commit(0)``; see :meth:`commit` for the errors.
         """
         return await self.commit(0)
+
+    def _report(
+        self,
+        actual: int,
+        result: RateLimitResult | None,
+        error: BackendError | None,
+        duration: float,
+    ) -> None:
+        """Send the ``commit`` event to the hooks, if there are any."""
+        if self._hooks:
+            emit(
+                self._hooks,
+                LimitEvent(
+                    operation="commit",
+                    key=self._key,
+                    rates=tuple(check.rate for check in self._checks),
+                    cost=actual,
+                    result=result,
+                    error=error,
+                    duration=duration,
+                ),
+            )
 
     def __repr__(self) -> str:
         if not self.result.allowed:

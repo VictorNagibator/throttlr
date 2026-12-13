@@ -6,6 +6,7 @@ import dataclasses
 import functools
 import inspect
 import logging
+import time
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from typing import Literal, ParamSpec, TypeAlias, TypeVar, get_args
 
@@ -15,6 +16,7 @@ from throttlr.backends.base import Backend, Check
 from throttlr.backends.memory import MemoryBackend
 from throttlr.breaker import CircuitBreaker, failure_logger
 from throttlr.exceptions import BackendError, CircuitOpenError, RateLimitExceeded
+from throttlr.hooks import Hook, LimitEvent, Operation, emit
 from throttlr.rate import Rate
 from throttlr.reservation import PendingReservation, Reservation
 from throttlr.result import RateLimitResult
@@ -65,6 +67,10 @@ class Limiter:
         breaker: The :class:`~throttlr.CircuitBreaker` that stops calling a
             backend that keeps failing. Defaults to a fresh one for this
             limiter; share one between limiters that share a backend.
+        hooks: Callables that observe every decision, for metrics and
+            tracing; see :mod:`throttlr.hooks`. Each receives a
+            :class:`~throttlr.LimitEvent` after every ``hit``, ``reserve``
+            and reservation ``commit``.
 
     Note:
         A shadow limiter stores state exactly like an enforcing one, under the
@@ -81,7 +87,15 @@ class Limiter:
         (True, 1)
     """
 
-    __slots__ = ("_algorithm", "_backend", "_breaker", "_on_backend_error", "_prefix", "_shadow")
+    __slots__ = (
+        "_algorithm",
+        "_backend",
+        "_breaker",
+        "_hooks",
+        "_on_backend_error",
+        "_prefix",
+        "_shadow",
+    )
 
     def __init__(
         self,
@@ -92,6 +106,7 @@ class Limiter:
         shadow: bool = False,
         on_backend_error: FailurePolicy = "raise",
         breaker: CircuitBreaker | None = None,
+        hooks: Iterable[Hook] = (),
     ) -> None:
         # Braces would break the Redis Cluster hash tag built in _storage_key.
         if not prefix or "{" in prefix or "}" in prefix:
@@ -106,6 +121,7 @@ class Limiter:
         self._shadow = shadow
         self._on_backend_error: FailurePolicy = on_backend_error
         self._breaker = breaker if breaker is not None else CircuitBreaker()
+        self._hooks: tuple[Hook, ...] = tuple(hooks)
 
     @property
     def backend(self) -> Backend:
@@ -131,6 +147,11 @@ class Limiter:
     def breaker(self) -> CircuitBreaker:
         """The circuit breaker guarding the backend."""
         return self._breaker
+
+    @property
+    def hooks(self) -> tuple[Hook, ...]:
+        """The hooks that observe every decision."""
+        return self._hooks
 
     # ------------------------------------------------------------------
     # Core API
@@ -165,7 +186,7 @@ class Limiter:
                 rate limit).
         """
         checks = self._checks(key, rates, cost)
-        result, _ = await self._apply(key, checks, cost)
+        result, _ = await self._apply("hit", key, checks, cost)
         return result
 
     async def enforce(self, key: str, *rates: RateSpec, cost: int = 1) -> RateLimitResult:
@@ -218,7 +239,7 @@ class Limiter:
         checks = self._checks(key, rates, cost)
 
         async def make() -> Reservation:
-            result, charged_at = await self._apply(key, checks, cost)
+            result, charged_at = await self._apply("reserve", key, checks, cost)
             return Reservation(
                 backend=self._backend,
                 algorithm=self._algorithm,
@@ -228,6 +249,8 @@ class Limiter:
                 result=result,
                 charged_at=charged_at,
                 combine=self._combine,
+                hooks=self._hooks,
+                key=key,
             )
 
         return PendingReservation(make)
@@ -300,27 +323,63 @@ class Limiter:
         return [Check(self._storage_key(key, rate), rate) for rate in normalized]
 
     async def _apply(
-        self, key: str, checks: Sequence[Check], cost: int
+        self, operation: Operation, key: str, checks: Sequence[Check], cost: int
     ) -> tuple[RateLimitResult, float]:
         """Charge ``cost`` through the breaker; apply the failure policy if needed.
 
         Returns the result and the backend time of the charge (``0.0`` for a
-        degraded result, which charged nothing).
+        degraded result, which charged nothing). Reports the operation to the
+        hooks, also when it raises.
         """
+        timer = _Timer() if self._hooks else None
         try:
             outcome = await self._breaker.call(
-                lambda: self._backend.apply(self._algorithm, checks, cost)
+                lambda: (
+                    self._backend.apply(self._algorithm, checks, cost)
+                    if timer is None
+                    else timer.measure(self._backend.apply(self._algorithm, checks, cost))
+                )
             )
         except BackendError as exc:
             if self._on_backend_error == "raise":
+                if timer is not None:
+                    self._report(operation, key, checks, cost, None, exc, timer.elapsed)
                 raise
             result = self._degraded(key, checks, exc)
             charged_at = 0.0
+            error: BackendError | None = exc
         else:
             result = self._combine(outcome.results)
             charged_at = outcome.now
+            error = None
+        if timer is not None:
+            self._report(operation, key, checks, cost, result, error, timer.elapsed)
         self._log_shadow_denial(key, result)
         return result, charged_at
+
+    def _report(
+        self,
+        operation: Operation,
+        key: str,
+        checks: Sequence[Check],
+        cost: int,
+        result: RateLimitResult | None,
+        error: BackendError | None,
+        duration: float,
+    ) -> None:
+        """Send one :class:`LimitEvent` to the hooks."""
+        emit(
+            self._hooks,
+            LimitEvent(
+                operation=operation,
+                key=key,
+                rates=tuple(check.rate for check in checks),
+                cost=cost,
+                result=result,
+                error=error,
+                duration=duration,
+            ),
+        )
 
     def _degraded(self, key: str, checks: Sequence[Check], exc: BackendError) -> RateLimitResult:
         """The decision of the failure policy, for a backend that failed with ``exc``."""
@@ -380,6 +439,23 @@ class Limiter:
             f"prefix={self._prefix!r}, shadow={self._shadow!r}, "
             f"on_backend_error={self._on_backend_error!r})"
         )
+
+
+class _Timer:
+    """Measures the time spent awaiting the backend, for :class:`LimitEvent`."""
+
+    __slots__ = ("elapsed",)
+
+    def __init__(self) -> None:
+        self.elapsed = 0.0
+
+    async def measure(self, call: Awaitable[R]) -> R:
+        """Await ``call`` and add the time it took to :attr:`elapsed`."""
+        start = time.perf_counter()
+        try:
+            return await call
+        finally:
+            self.elapsed += time.perf_counter() - start
 
 
 # Applications pass the same few rate strings on every request; parsing them

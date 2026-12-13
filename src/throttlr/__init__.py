@@ -23,6 +23,7 @@ from throttlr.exceptions import (
     RateParseError,
     ThrottlrError,
 )
+from throttlr.hooks import Hook, LimitEvent
 from throttlr.limiter import FailurePolicy, Limiter, RateSpec
 from throttlr.rate import Rate
 from throttlr.reservation import Reservation
@@ -42,6 +43,8 @@ __all__ = [
     "Clock",
     "FailurePolicy",
     "FixedWindow",
+    "Hook",
+    "LimitEvent",
     "Limiter",
     "ManualClock",
     "MemoryBackend",
