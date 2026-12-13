@@ -327,11 +327,14 @@ two can never silently diverge.
   - [x] reservations for unknown cost
   - [x] shadow mode
   - [x] failure policy with a circuit breaker
-- [ ] **5. Quality**: benchmarks vs. other libraries, docs site
+- [ ] **5. Quality**
+  - [x] benchmarks vs. other libraries
+  - [ ] docs site
 - [ ] **6. Extras**: metrics hooks, local deny-cache, Redis Cluster support
 - [ ] **v0.1.0 on PyPI**, once the features above are complete
 
 Design decisions are documented in [docs/design.md](docs/design.md).
+Benchmarks against `limits` are in [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Development
 
