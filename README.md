@@ -203,6 +203,7 @@ own shadow limiter on the same backend:
 ```python
 shadow = Limiter(backend, shadow=True)
 
+
 @app.post("/v1/generate", dependencies=[Depends(RateLimit(shadow, "20/minute"))])
 async def generate() -> dict[str, str]: ...
 ```
