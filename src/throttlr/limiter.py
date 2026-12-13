@@ -372,7 +372,7 @@ class Limiter:
         checked by a single atomic script. The algorithm name keeps state of
         different algorithms from being misread after a configuration change.
         """
-        return f"{self._prefix}:{{{key}}}:{self._algorithm.name}:{rate}"
+        return f"{self._prefix}:{{{key}}}:{self._algorithm.name}:{_rate_label(rate)}"
 
     def __repr__(self) -> str:
         return (
@@ -380,6 +380,14 @@ class Limiter:
             f"prefix={self._prefix!r}, shadow={self._shadow!r}, "
             f"on_backend_error={self._on_backend_error!r})"
         )
+
+
+# Applications pass the same few rate strings on every request; parsing them
+# was the largest single cost of a hit on the memory backend. Rates are frozen,
+# so sharing the parsed tuples is safe. Errors are not cached (lru_cache only
+# stores return values), so a bad string raises every time.
+_parse_cached = functools.lru_cache(maxsize=1024)(Rate.parse_many)
+_rate_label = functools.lru_cache(maxsize=1024)(Rate.__str__)
 
 
 def _normalize_rates(specs: Sequence[RateSpec]) -> tuple[Rate, ...]:
@@ -393,7 +401,7 @@ def _normalize_rates(specs: Sequence[RateSpec]) -> tuple[Rate, ...]:
         if isinstance(spec, Rate):
             rates.append(spec)
         elif isinstance(spec, str):
-            rates.extend(Rate.parse_many(spec))
+            rates.extend(_parse_cached(spec))
         else:
             for item in spec:
                 if not isinstance(item, Rate):
