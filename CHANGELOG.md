@@ -8,6 +8,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Failure policy: `Limiter(..., on_backend_error="allow" | "deny" | "raise")` decides what
+  happens when the backend fails (default `"raise"`). Results decided by the policy have
+  `degraded=True`, `remaining=0`, and get no quota headers from the HTTP integrations.
+  Absorbed failures are logged to the `throttlr.failure` logger.
+- `CircuitBreaker`: after `failure_threshold` consecutive `BackendError`s it fails calls
+  at once with `CircuitOpenError` and probes the backend after `recovery_timeout`. Every
+  limiter has one; limiters can share one with `breaker=`.
+- Benchmarks against `limits` (`benchmarks/bench.py`, results in `docs/benchmarks.md`).
 - Shadow mode: `Limiter(..., shadow=True)` runs the full algorithm and stores state as
   usual but never blocks. Results keep the would-be verdict in `allowed` and have
   `shadow=True`; `enforce()`, `@limit`, `async with reserve(...)`, the FastAPI dependency
@@ -63,6 +71,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Rate strings are parsed once and cached, making a hit on the memory backend about 40%
+  faster.
 - `Backend.apply()` returns an `Outcome` with the results and the backend time of the
   evaluation, which reservations hand back to refund into the right window.
 - `RedisBackend` counts server time from 2025-01-01 UTC instead of the Unix epoch,

@@ -49,9 +49,13 @@ Changelog = "https://github.com/VictorNagibator/throttlr/blob/main/CHANGELOG.md"
 # Development dependencies (PEP 735 dependency groups, used by `uv sync`)
 # =============================================================================
 [dependency-groups]
+bench = [
+    "limits>=5.0",
+]
 dev = [
     { include-group = "lint" },
     { include-group = "test" },
+    { include-group = "bench" },
 ]
 lint = [
     "ruff>=0.8",
@@ -126,7 +130,7 @@ convention = "google"
 python_version = "3.10"
 strict = true
 warn_unreachable = true
-files = ["src", "tests", "examples"]
+files = ["src", "tests", "examples", "benchmarks"]
 
 # =============================================================================
 # pytest + coverage
