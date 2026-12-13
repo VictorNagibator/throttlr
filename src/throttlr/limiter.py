@@ -15,6 +15,7 @@ from throttlr.algorithms.token_bucket import TokenBucket
 from throttlr.backends.base import Backend, Check
 from throttlr.backends.memory import MemoryBackend
 from throttlr.breaker import CircuitBreaker, failure_logger
+from throttlr.deny_cache import DenyCache
 from throttlr.exceptions import BackendError, CircuitOpenError, RateLimitExceeded
 from throttlr.hooks import Hook, LimitEvent, Operation, emit
 from throttlr.rate import Rate
@@ -71,6 +72,10 @@ class Limiter:
             tracing; see :mod:`throttlr.hooks`. Each receives a
             :class:`~throttlr.LimitEvent` after every ``hit``, ``reserve``
             and reservation ``commit``.
+        deny_cache: A :class:`~throttlr.DenyCache` that remembers denials
+            until their ``retry_after`` and repeats them without calling the
+            backend, so clients that are already blocked cost no round trip.
+            Off by default.
 
     Note:
         A shadow limiter stores state exactly like an enforcing one, under the
@@ -91,6 +96,7 @@ class Limiter:
         "_algorithm",
         "_backend",
         "_breaker",
+        "_deny_cache",
         "_hooks",
         "_on_backend_error",
         "_prefix",
@@ -107,6 +113,7 @@ class Limiter:
         on_backend_error: FailurePolicy = "raise",
         breaker: CircuitBreaker | None = None,
         hooks: Iterable[Hook] = (),
+        deny_cache: DenyCache | None = None,
     ) -> None:
         # Braces would break the Redis Cluster hash tag built in _storage_key.
         if not prefix or "{" in prefix or "}" in prefix:
@@ -122,6 +129,7 @@ class Limiter:
         self._on_backend_error: FailurePolicy = on_backend_error
         self._breaker = breaker if breaker is not None else CircuitBreaker()
         self._hooks: tuple[Hook, ...] = tuple(hooks)
+        self._deny_cache = deny_cache
 
     @property
     def backend(self) -> Backend:
@@ -147,6 +155,11 @@ class Limiter:
     def breaker(self) -> CircuitBreaker:
         """The circuit breaker guarding the backend."""
         return self._breaker
+
+    @property
+    def deny_cache(self) -> DenyCache | None:
+        """The deny-cache, if any."""
+        return self._deny_cache
 
     @property
     def hooks(self) -> tuple[Hook, ...]:
@@ -251,6 +264,7 @@ class Limiter:
                 combine=self._combine,
                 hooks=self._hooks,
                 key=key,
+                deny_cache=self._deny_cache,
             )
 
         return PendingReservation(make)
@@ -331,6 +345,15 @@ class Limiter:
         degraded result, which charged nothing). Reports the operation to the
         hooks, also when it raises.
         """
+        if self._deny_cache is not None:
+            cached = self._deny_cache.lookup(checks, cost)
+            if cached is not None:
+                if self._shadow:
+                    cached = dataclasses.replace(cached, shadow=True)
+                if self._hooks:
+                    self._report(operation, key, checks, cost, cached, None, 0.0, cached=True)
+                self._log_shadow_denial(key, cached)
+                return cached, 0.0
         timer = _Timer() if self._hooks else None
         try:
             outcome = await self._breaker.call(
@@ -352,6 +375,8 @@ class Limiter:
             result = self._combine(outcome.results)
             charged_at = outcome.now
             error = None
+            if self._deny_cache is not None and not result.allowed:
+                self._deny_cache.store(checks, outcome.results, cost)
         if timer is not None:
             self._report(operation, key, checks, cost, result, error, timer.elapsed)
         self._log_shadow_denial(key, result)
@@ -366,6 +391,8 @@ class Limiter:
         result: RateLimitResult | None,
         error: BackendError | None,
         duration: float,
+        *,
+        cached: bool = False,
     ) -> None:
         """Send one :class:`LimitEvent` to the hooks."""
         emit(
@@ -378,6 +405,7 @@ class Limiter:
                 result=result,
                 error=error,
                 duration=duration,
+                cached=cached,
             ),
         )
 

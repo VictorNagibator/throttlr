@@ -18,12 +18,13 @@ Two metrics are exported:
     One per operation. Labels: ``limiter`` (the hook's name), ``operation``
     (``hit``, ``reserve``, ``commit``), ``limit`` (the rates, e.g.
     ``10/s; 1000/d``), ``outcome`` (``allowed``, ``denied``, ``error``),
-    ``shadow`` and ``degraded`` (``true`` or ``false``).
+    ``shadow``, ``degraded`` and ``cached`` (``true`` or ``false``; ``cached``
+    marks denials repeated by the deny-cache).
 
 ``throttlr_backend_duration_seconds`` (histogram)
     Time spent in the backend per operation, failed attempts included.
     Labels: ``limiter``, ``operation``. Operations that did not reach the
-    backend (an open circuit) are not observed.
+    backend (an open circuit, the deny-cache) are not observed.
 
 The client key is never a label: it is unbounded, and every distinct value
 would create a new time series. The ``limit`` label is bounded as long as the
@@ -84,7 +85,7 @@ class PrometheusMetrics:
         self.decisions = Counter(
             "decisions",
             "Rate limit operations, by outcome.",
-            ["limiter", "operation", "limit", "outcome", "shadow", "degraded"],
+            ["limiter", "operation", "limit", "outcome", "shadow", "degraded", "cached"],
             namespace=namespace,
             registry=registry,
         )
@@ -124,6 +125,7 @@ class PrometheusHook:
             event.outcome,
             _flag(result is not None and result.shadow),
             _flag(result is not None and result.degraded),
+            _flag(event.cached),
         ).inc()
         if event.duration > 0:
             self._metrics.backend_duration.labels(self.name, event.operation).observe(

@@ -16,6 +16,7 @@ from hypothesis import strategies as st
 from throttlr import (
     GCRA,
     Algorithm,
+    DenyCache,
     FixedWindow,
     Limiter,
     ManualClock,
@@ -171,6 +172,59 @@ def test_retry_after_is_honest(algorithm: Algorithm, steps: Steps) -> None:
             if not result.allowed:
                 clock.advance(result.retry_after)
                 assert (await limiter.hit("k", RATE, cost=cost)).allowed
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "algorithm",
+    [FixedWindow(), SlidingWindow(), SlidingLog(), TokenBucket(), GCRA()],
+    ids=lambda a: a.name,
+)
+@settings(max_examples=200)
+@given(steps=traffic, smaller=st.integers(min_value=0, max_value=LIMIT - 1))
+def test_retry_after_is_tight(algorithm: Algorithm, steps: Steps, smaller: int) -> None:
+    # The converse, which the deny-cache relies on: a request of the same cost
+    # or more is still denied until retry_after has passed, if nothing is
+    # refunded in between (other traffic only consumes more).
+    clock = ManualClock()
+    limiter = Limiter(MemoryBackend(clock=clock), algorithm)
+
+    async def scenario() -> None:
+        for gap, cost in steps:
+            clock.advance(gap)
+            result = await limiter.hit("k", RATE, cost=cost)
+            if not result.allowed and result.retry_after > 1e-3:
+                clock.advance(result.retry_after - 1e-3)
+                bigger = min(LIMIT, cost + smaller)
+                assert not (await limiter.hit("k", RATE, cost=bigger)).allowed
+                assert not (await limiter.hit("k", RATE, cost=cost)).allowed
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "algorithm",
+    [FixedWindow(), SlidingWindow(), SlidingLog(), TokenBucket(), GCRA()],
+    ids=lambda a: a.name,
+)
+@settings(max_examples=200)
+@given(steps=traffic)
+def test_deny_cache_changes_no_decision(algorithm: Algorithm, steps: Steps) -> None:
+    # Without refunds, a limiter with a deny-cache admits exactly the same
+    # requests as one without; it only asks the backend less often.
+    clock = ManualClock()
+    plain = Limiter(MemoryBackend(clock=clock), algorithm)
+    cached = Limiter(MemoryBackend(clock=clock), algorithm, deny_cache=DenyCache(clock=clock))
+
+    async def scenario() -> None:
+        for gap, cost in steps:
+            clock.advance(gap)
+            expected = await plain.hit("k", RATE, cost=cost)
+            actual = await cached.hit("k", RATE, cost=cost)
+            assert actual.allowed == expected.allowed
+            if actual.allowed:
+                assert actual == expected
 
     asyncio.run(scenario())
 

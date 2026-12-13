@@ -26,7 +26,7 @@ Expose them as you already do, for example with
 
 | Metric | Type | Labels |
 |---|---|---|
-| `throttlr_decisions_total` | counter | `limiter`, `operation`, `limit`, `outcome`, `shadow`, `degraded` |
+| `throttlr_decisions_total` | counter | `limiter`, `operation`, `limit`, `outcome`, `shadow`, `degraded`, `cached` |
 | `throttlr_backend_duration_seconds` | histogram | `limiter`, `operation` |
 
 - `limiter` is the name given to `metrics.hook(...)`.
@@ -35,8 +35,9 @@ Expose them as you already do, for example with
 - `limit` names the rates, such as `10/s; 1000/d`.
 - `outcome` is `allowed`, `denied` or `error` (the backend failed and the
   failure policy is `"raise"`).
-- `shadow` and `degraded` are `true` or `false`; see
-  [shadow mode](shadow-mode.md) and [backend failures](failures.md).
+- `shadow`, `degraded` and `cached` are `true` or `false`; see
+  [shadow mode](shadow-mode.md), [backend failures](failures.md) and the
+  [deny-cache](deny-cache.md).
 
 Some queries:
 
@@ -50,6 +51,10 @@ sum by (limit) (rate(throttlr_decisions_total{shadow="true", outcome="denied"}[5
 
 # Requests decided by the failure policy: Redis is down
 sum by (limiter) (rate(throttlr_decisions_total{degraded="true"}[1m]))
+
+# Share of denials answered by the deny-cache
+sum(rate(throttlr_decisions_total{outcome="denied", cached="true"}[5m]))
+  / sum(rate(throttlr_decisions_total{outcome="denied"}[5m]))
 
 # p99 time spent in the backend
 histogram_quantile(0.99, sum by (le, limiter) (rate(throttlr_backend_duration_seconds_bucket[5m])))
@@ -72,7 +77,8 @@ limiter = Limiter(hooks=[metrics.hook("api")])
 It records the counter `throttlr.decisions` and the histogram
 `throttlr.backend.duration` (in seconds), with the same information as
 attributes: `throttlr.limiter`, `throttlr.operation`, `throttlr.limit`,
-`throttlr.outcome`, `throttlr.shadow` and `throttlr.degraded`, plus
+`throttlr.outcome`, `throttlr.shadow`, `throttlr.degraded` and
+`throttlr.cached`, plus
 `error.type` when the backend failed.
 
 ## Your own hook
@@ -109,6 +115,7 @@ An event carries:
 | `outcome` | `"allowed"`, `"denied"` or `"error"` |
 | `error` | the `BackendError`, if the backend failed (also when the failure policy decided) |
 | `duration` | seconds spent in the backend; `0.0` if it was not called |
+| `cached` | whether the [deny-cache](deny-cache.md) answered instead of the backend |
 
 !!! warning "Keep hooks cheap, and keys out of labels"
     Hooks run inline, on the request path: increment a counter, record a

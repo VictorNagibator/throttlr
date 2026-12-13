@@ -390,3 +390,44 @@ Prometheus and OpenTelemetry hooks are optional integrations
   latency distribution to zero.
 * Tracing spans are not created: a span per rate limit check is mostly noise,
   and a hook that wants one can add an event to the current span itself.
+
+## D20. The deny-cache repeats denials, per rate, until retry_after
+
+**Context.** A client that is over its limit and keeps sending (a scraper, a
+broken retry loop, an attack) costs a Redis round trip per request, only to be
+denied again. That traffic is the part that grows under load.
+
+**Decision.** An opt-in, in-process `DenyCache` (`Limiter(deny_cache=...)`)
+records every denied rate of a backend decision, keyed by storage key, with
+the denied cost and a local deadline of `now + retry_after`. A later request
+is denied locally if any of its rates has a live entry for the same cost or
+less; otherwise it goes to the backend as usual.
+
+**Consequences.**
+
+* It relies on `retry_after` being tight, not just sufficient: no algorithm
+  admits a request of the same cost or more before it, since other traffic
+  only consumes capacity. A property test checks this for every algorithm,
+  and another replays random traffic through limiters with and without a
+  cache and requires identical decisions.
+* Entries are per rate rather than per call: a denial by `1000/day` also
+  answers a later call with a different short rate, or with the daily rate
+  alone, which a cache keyed on the whole call would miss. When several
+  cached rates apply, the longest `retry_after` is reported, as `_combine`
+  does for backend results. For a request that costs more than the cached
+  one, `retry_after` is a lower bound.
+* Refunds are the one way capacity comes back early. A commit through the same
+  limiter clears the entries of its rates (any commit, which is simpler and
+  only conservative). A refund by another process is invisible here, so its
+  client may be denied locally for the rest of its `retry_after` at worst.
+* Degraded denials are never cached: they come from the failure policy, not
+  from a count. The cache is consulted before the circuit breaker, so known
+  denials stay accurate during an outage, even under fail-open.
+* Memory is bounded by `max_size`. When full, the oldest entry is dropped
+  without scanning for expired ones: under attack the cache is full of live
+  entries, and a scan per denial would cost O(n). Expired entries are
+  dropped when read. Eviction only sends more requests to the backend.
+* Local time comes from the cache's own clock (monotonic by default). Only
+  durations are compared, so it need not agree with the Redis server clock.
+* Hooks report cached decisions with `cached=True` and `duration=0.0`; the
+  metrics carry a `cached` label.

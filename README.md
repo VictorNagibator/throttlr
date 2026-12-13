@@ -265,6 +265,25 @@ one query shows what a shadow limit would deny or how often Redis was down;
 never a label. A hook that raises is logged and skipped: observing a limit
 never breaks it.
 
+### Deny-cache: blocked clients cost no round trip
+
+A client that keeps sending after it is blocked costs a Redis round trip per
+request. A denial already says when the client may come back, so a
+`DenyCache` remembers it in the process and answers locally until then:
+
+```python
+from throttlr import DenyCache
+
+limiter = Limiter(backend, deny_cache=DenyCache(max_size=10_000))
+```
+
+It only repeats denials the backend gave, per rate, for requests of the same
+cost or more, and only until `retry_after`. Property tests check that no
+algorithm would admit such a request earlier, and that a limiter with a cache
+makes exactly the same decisions as one without. Refunds through the same
+limiter clear the affected entries. Known-blocked clients also stay blocked
+during a Redis outage, even when failing open.
+
 ### FastAPI and Starlette
 
 `pip install "throttlr[fastapi]"`. Per-route limits are dependencies; a global
@@ -356,7 +375,7 @@ two can never silently diverge.
   - [x] [docs site](https://victornagibator.github.io/throttlr/)
 - [ ] **6. Extras**
   - [x] metrics hooks (Prometheus, OpenTelemetry)
-  - [ ] local deny-cache
+  - [x] local deny-cache
   - [ ] Redis Cluster support
 - [ ] **v0.1.0 on PyPI**, once the features above are complete
 

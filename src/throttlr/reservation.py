@@ -30,6 +30,7 @@ from typing import Any
 from throttlr.algorithms.base import Algorithm
 from throttlr.backends.base import Backend, Check
 from throttlr.breaker import CircuitBreaker
+from throttlr.deny_cache import DenyCache
 from throttlr.exceptions import BackendError, RateLimitExceeded
 from throttlr.hooks import Hook, LimitEvent, emit
 from throttlr.result import RateLimitResult
@@ -58,6 +59,7 @@ class Reservation:
         "_charged_at",
         "_checks",
         "_combine",
+        "_deny_cache",
         "_hooks",
         "_key",
         "_settled",
@@ -78,6 +80,7 @@ class Reservation:
         combine: Callable[[Sequence[RateLimitResult]], RateLimitResult],
         hooks: Sequence[Hook] = (),
         key: str = "",
+        deny_cache: DenyCache | None = None,
     ) -> None:
         self._backend = backend
         self._algorithm = algorithm
@@ -87,6 +90,7 @@ class Reservation:
         self._combine = combine
         self._hooks = tuple(hooks)
         self._key = key
+        self._deny_cache = deny_cache
         # A denied or degraded reservation charged nothing: it starts out settled.
         self._settled = not result.allowed or result.degraded
         self.estimate = estimate
@@ -159,6 +163,9 @@ class Reservation:
             raise
         # Only after the backend succeeded: a failed commit can be retried.
         self._settled = True
+        if self._deny_cache is not None:
+            # A refund may have freed capacity before a cached retry_after.
+            self._deny_cache.forget(self._checks)
         result = self._combine(outcome.results)
         self._report(actual, result, None, time.perf_counter() - start)
         return result

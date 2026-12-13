@@ -62,8 +62,10 @@ class LimitEvent:
             decision (``degraded=True``). A :class:`~throttlr.CircuitOpenError`
             means the backend was not called at all.
         duration: Seconds spent in the backend, including a failed attempt.
-            ``0.0`` when the backend was not called: an open circuit, or a
-            commit with nothing to correct.
+            ``0.0`` when the backend was not called: an open circuit, a
+            denial from the deny-cache, or a commit with nothing to correct.
+        cached: True if the decision is a denial repeated by the limiter's
+            :class:`~throttlr.DenyCache` without asking the backend.
     """
 
     operation: Operation
@@ -73,6 +75,7 @@ class LimitEvent:
     result: RateLimitResult | None
     error: BackendError | None = None
     duration: float = 0.0
+    cached: bool = False
 
     @property
     def limit(self) -> str:

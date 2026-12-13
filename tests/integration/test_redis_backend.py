@@ -4,7 +4,7 @@ import struct
 import pytest
 from redis.asyncio import Redis
 
-from throttlr import Limiter, ManualClock, MemoryBackend, Rate
+from throttlr import DenyCache, Limiter, ManualClock, MemoryBackend, Rate
 from throttlr.algorithms import GCRA, Algorithm, FixedWindow, SlidingLog, SlidingWindow, TokenBucket
 from throttlr.backends import Backend, Check, RedisBackend
 
@@ -209,3 +209,17 @@ async def test_long_sliding_log_matches_memory(redis_client: Redis) -> None:
     raw = await redis_client.get("log")
     assert raw is not None
     assert len(raw) // 16 > 64
+
+
+@pytest.mark.parametrize("algorithm", ALGORITHMS)
+async def test_deny_cache_answers_without_redis(
+    backend: RedisBackend, redis_client: Redis, algorithm: Algorithm
+) -> None:
+    limiter = Limiter(backend, algorithm, deny_cache=DenyCache())
+    results = [await limiter.hit("u", "2/hour") for _ in range(3)]
+    assert not results[-1].allowed
+    await redis_client.flushdb()  # Redis forgets; the cache still knows
+    cached = await limiter.hit("u", "2/hour")
+    assert not cached.allowed
+    assert cached.retry_after == pytest.approx(results[-1].retry_after, abs=1.0)
+    assert (await limiter.hit("other", "2/hour")).allowed
