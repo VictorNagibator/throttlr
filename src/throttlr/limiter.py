@@ -193,6 +193,9 @@ class Limiter:
             BackendError: If the backend fails and ``on_backend_error`` is
                 ``"raise"`` (:class:`~throttlr.CircuitOpenError` while the
                 circuit breaker is open).
+            TypeError: If ``key`` is not a string, a rate is neither a
+                :class:`~throttlr.Rate`, a string nor an iterable of rates, or
+                ``cost`` is not an int.
             ValueError: If ``key`` is empty or starts with ``}`` (which would
                 break the Redis Cluster hash tag), no rates are given, or ``cost`` is
                 not between 1 and the smallest rate limit (such a request could
@@ -248,6 +251,7 @@ class Limiter:
             charged nothing, and its ``commit`` does nothing.
 
         Raises:
+            TypeError: Immediately, for the same invalid arguments as :meth:`hit`.
             ValueError: Immediately, for the same invalid arguments as :meth:`hit`.
         """
         checks = self._checks(key, rates, cost)
@@ -331,6 +335,10 @@ class Limiter:
     # ------------------------------------------------------------------
     def _checks(self, key: str, rates: Sequence[RateSpec], cost: int) -> list[Check]:
         """Validate the arguments of a call and build its checks."""
+        if not isinstance(key, str):
+            # Without this, an int user id fails deep inside with
+            # "'int' object is not subscriptable".
+            raise TypeError(f"key must be a str, got {type(key).__name__}")
         if not key:
             raise ValueError("key must be a non-empty string")
         if key[0] == "}":
@@ -513,7 +521,15 @@ def _normalize_rates(specs: Sequence[RateSpec]) -> tuple[Rate, ...]:
         elif isinstance(spec, str):
             rates.extend(_parse_cached(spec))
         else:
-            for item in spec:
+            try:
+                items = iter(spec)
+            except TypeError:
+                # e.g. hit("user:42", 10): a limit without its period.
+                raise TypeError(
+                    "expected a Rate, a rate string such as '10/minute' or an iterable "
+                    f"of Rate, got {type(spec).__name__}"
+                ) from None
+            for item in items:
                 if not isinstance(item, Rate):
                     raise TypeError(f"expected Rate, got {type(item).__name__}")
                 rates.append(item)

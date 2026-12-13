@@ -128,6 +128,16 @@ class TestValidation:
         with pytest.raises(RateParseError):
             await limiter.hit("u", "lots/s")
 
+    @pytest.mark.parametrize("key", [42, None, b"user"])
+    async def test_non_str_key(self, limiter: Limiter, key: object) -> None:
+        with pytest.raises(TypeError, match="key must be a str"):
+            await limiter.hit(key, "1/s")  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("spec", [10, 1.5, None])
+    async def test_non_rate_spec(self, limiter: Limiter, spec: object) -> None:
+        with pytest.raises(TypeError, match="expected a Rate, a rate string"):
+            await limiter.hit("u", spec)  # type: ignore[arg-type]
+
     async def test_bad_iterable_item(self, limiter: Limiter) -> None:
         with pytest.raises(TypeError, match="expected Rate"):
             await limiter.hit("u", ["1/s"])  # type: ignore[list-item]
