@@ -31,8 +31,9 @@ asyncio.run(main())
 - The HTTP integrations send neither `429` nor quota headers. Headers would
   make well-behaved clients slow down and skew the measurement.
 - Every would-be denial is logged at `WARNING` to the `throttlr.shadow` logger,
-  with the key, the binding rate and `retry_after`. Route that logger to
-  wherever you count events.
+  with the key, the binding rate and `retry_after`. To count them instead,
+  use the [metrics hooks](metrics.md): would-be denials have
+  `outcome="denied"` and `shadow="true"`.
 
 !!! warning "`hit()` callers must check `shadow` too"
     `hit()` never blocks anything by itself: it returns a result. Code that

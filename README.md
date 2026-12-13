@@ -29,7 +29,7 @@ the baseline. It focuses on the problems you only meet **in production**:
 | **New limits are scary to roll out.** Too strict, and you cut off real users. | **Shadow mode**: evaluate and report every decision without enforcing it. Measure first, then flip the switch. |
 | **Redis goes down.** Should every request fail? | **Explicit failure policy** (fail-open / fail-closed) with a circuit breaker, plus a **local deny-cache** so already-blocked clients don't hit Redis at all during an attack. |
 | **Time makes tests slow and flaky.** | **Injectable clock** and a shipped **pytest plugin**, so you can test your limits in microseconds with exact assertions. |
-| **Limits are invisible.** | First-class **hooks for metrics/tracing** (Prometheus, OpenTelemetry). |
+| **Limits are invisible.** | **Hooks** report every decision, with ready-made **Prometheus and OpenTelemetry** metrics. |
 
 Also: **zero required dependencies**, `mypy --strict` clean with `py.typed`,
 server-side time in Redis (immune to clock skew between hosts), standard
@@ -244,6 +244,27 @@ together. A reservation admitted while the backend was down charged nothing,
 so its `commit()` does nothing; a failing `commit()` always raises, since the
 policy decides admissions, and the reservation can be committed again.
 
+### Metrics: Prometheus, OpenTelemetry or your own hook
+
+Every limiter reports each decision to its hooks, plain callables that receive
+a `LimitEvent`. Ready-made hooks export metrics
+(`pip install "throttlr[prometheus]"` or `"throttlr[opentelemetry]"`):
+
+```python
+from throttlr.integrations.prometheus import PrometheusMetrics
+
+metrics = PrometheusMetrics()
+api = Limiter(backend, hooks=[metrics.hook("api")])
+login = Limiter(backend, hooks=[metrics.hook("login")])
+```
+
+`throttlr_decisions_total` counts decisions by limiter, operation, rates and
+outcome (`allowed`, `denied`, `error`), with `shadow` and `degraded` labels, so
+one query shows what a shadow limit would deny or how often Redis was down;
+`throttlr_backend_duration_seconds` times the backend. The client key is
+never a label. A hook that raises is logged and skipped: observing a limit
+never breaks it.
+
 ### FastAPI and Starlette
 
 `pip install "throttlr[fastapi]"`. Per-route limits are dependencies; a global
@@ -333,7 +354,10 @@ two can never silently diverge.
 - [x] **5. Quality**
   - [x] benchmarks vs. other libraries
   - [x] [docs site](https://victornagibator.github.io/throttlr/)
-- [ ] **6. Extras**: metrics hooks, local deny-cache, Redis Cluster support
+- [ ] **6. Extras**
+  - [x] metrics hooks (Prometheus, OpenTelemetry)
+  - [ ] local deny-cache
+  - [ ] Redis Cluster support
 - [ ] **v0.1.0 on PyPI**, once the features above are complete
 
 Design decisions are documented in [docs/design.md](docs/design.md).

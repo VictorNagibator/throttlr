@@ -8,6 +8,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Hooks: `Limiter(..., hooks=[...])` calls each hook with a `LimitEvent` after every
+  `hit`, `reserve` and reservation `commit`/`cancel` (operation, key, rates, cost, result,
+  backend error, backend duration). A failing hook is logged to `throttlr.hooks` and skipped.
+- Metrics: `throttlr.integrations.prometheus.PrometheusMetrics` (extra `prometheus`) and
+  `throttlr.integrations.opentelemetry.OpenTelemetryMetrics` (extra `opentelemetry`) count
+  decisions by limiter, operation, rates and outcome and time the backend.
 - Documentation site (MkDocs Material, API reference generated from docstrings), built
   in strict mode on pull requests and deployed to GitHub Pages from `main`.
 - Failure policy: `Limiter(..., on_backend_error="allow" | "deny" | "raise")` decides what

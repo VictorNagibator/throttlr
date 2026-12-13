@@ -101,6 +101,7 @@ nav:
       - Reservations: guide/reservations.md
       - Shadow mode: guide/shadow-mode.md
       - Backend failures: guide/failures.md
+      - Metrics and hooks: guide/metrics.md
       - FastAPI and Starlette: guide/fastapi.md
       - Testing: guide/testing.md
   - API reference:
@@ -110,6 +111,7 @@ nav:
       - Algorithms: reference/algorithms.md
       - Backends: reference/backends.md
       - Circuit breaker: reference/breaker.md
+      - Hooks: reference/hooks.md
       - Clocks: reference/clocks.md
       - Exceptions: reference/exceptions.md
       - HTTP integrations: reference/integrations.md

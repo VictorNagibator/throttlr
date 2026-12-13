@@ -114,4 +114,5 @@ connection pools and the guarantees Redis gives.
 - Serving HTTP? [FastAPI and Starlette](guide/fastapi.md).
 - Limiting LLM tokens? [Reservations](guide/reservations.md).
 - Rolling out a new limit? [Shadow mode](guide/shadow-mode.md).
-- Going to production? Decide what happens [when Redis fails](guide/failures.md).
+- Going to production? Decide what happens [when Redis fails](guide/failures.md),
+  and [export metrics](guide/metrics.md).
