@@ -1,12 +1,14 @@
 name: Benchmarks
 
 # Not part of CI: numbers from shared runners are noisy and must not fail a
-# build. Run by hand, or on pull requests that change the benchmarks.
+# build. Run by hand, or on pull requests that change the benchmarks or the
+# backends they measure.
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - "benchmarks/**"
+      - "src/throttlr/backends/**"
       - ".github/workflows/benchmarks.yml"
 
 permissions:
