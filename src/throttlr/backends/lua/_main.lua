@@ -19,10 +19,12 @@
 --   allowed, remaining, reset_after, retry_after, fields (flat list of hash
 --   field/value pairs to store), ttl (seconds)
 --
--- Reply: 4 values per key: allowed (0/1), remaining (int), reset_after and
--- retry_after, then the time the script evaluated at. Durations and time are
--- strings: Redis truncates Lua numbers to integers in replies, and sub-second
--- precision matters here.
+-- Reply: one space-separated string with 4 values per key: allowed (0/1),
+-- remaining (int), reset_after and retry_after, then the time the script
+-- evaluated at. Numbers travel as text because Redis truncates Lua numbers to
+-- integers in replies, and sub-second precision matters here. One string
+-- rather than an array: one format call per key here, one element to parse
+-- on the client.
 
 -- Server time is counted from 2025-01-01T00:00:00Z instead of the Unix epoch.
 -- Times are doubles, and their precision shrinks as they grow: at ~1.7e9 s
@@ -82,10 +84,8 @@ end
 local reply = {}
 for i = 1, #KEYS do
   local d = decisions[i]
-  reply[#reply + 1] = d.allowed and 1 or 0
-  reply[#reply + 1] = d.remaining
-  reply[#reply + 1] = string.format('%.17g', d.reset_after)
-  reply[#reply + 1] = string.format('%.17g', d.retry_after)
+  reply[i] = string.format('%d %d %.17g %.17g ', d.allowed and 1 or 0, d.remaining,
+    d.reset_after, d.retry_after)
 end
-reply[#reply + 1] = string.format('%.17g', now)
-return reply
+reply[#KEYS + 1] = string.format('%.17g', now)
+return table.concat(reply)
