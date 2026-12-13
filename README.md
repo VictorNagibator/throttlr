@@ -208,6 +208,39 @@ shadow = Limiter(backend, shadow=True)
 async def generate() -> dict[str, str]: ...
 ```
 
+### When Redis goes down: failure policy and circuit breaker
+
+There is no right default for an outage: a login endpoint should refuse
+requests it cannot count, a public catalogue should serve them. So the choice
+is explicit, per limiter:
+
+```python
+from throttlr import CircuitBreaker, Limiter
+from throttlr.backends import RedisBackend
+
+backend = RedisBackend.from_url("redis://localhost:6379")
+breaker = CircuitBreaker(failure_threshold=5, recovery_timeout=10.0)
+
+catalogue = Limiter(backend, on_backend_error="allow", breaker=breaker)  # fail open
+login = Limiter(backend, on_backend_error="deny", breaker=breaker)  # fail closed
+```
+
+`"raise"` (the default) propagates `BackendError`. With `"allow"` or `"deny"`
+the request is admitted or refused, the result has `degraded=True` (its quota
+is unknown, so `remaining` is `0` and the HTTP integrations send no quota
+headers), and each absorbed failure is logged to the `throttlr.failure`
+logger. A degraded denial behaves like any other: `enforce()` raises
+`RateLimitExceeded`, the integrations answer `429` with `Retry-After`.
+
+After `failure_threshold` consecutive failures the breaker opens: calls fail
+at once with `CircuitOpenError` instead of waiting for a dead server's
+timeouts. After `recovery_timeout` seconds one request probes the backend and
+closes the circuit if it answers. Every limiter has a breaker; pass the same
+one to limiters that share a backend, as above, so they react to an outage
+together. A reservation admitted while the backend was down charged nothing,
+so its `commit()` does nothing; a failing `commit()` always raises, since the
+policy decides admissions, and the reservation can be committed again.
+
 ### FastAPI and Starlette
 
 `pip install "throttlr[fastapi]"`. Per-route limits are dependencies; a global
@@ -289,11 +322,11 @@ two can never silently diverge.
 - [x] **1. MVP**: `Limiter` with atomic compound limits, in-memory backend, fixed window + token bucket, decorator
 - [x] **2. Redis**: Lua-based backend, server-side time, concurrency and parity tests
 - [x] **3. FastAPI**: dependency + ASGI middleware, IETF `RateLimit` headers
-- [ ] **4. Production features**
+- [x] **4. Production features**
   - [x] GCRA, sliding window counter, sliding log
   - [x] reservations for unknown cost
   - [x] shadow mode
-  - [ ] failure policy with a circuit breaker
+  - [x] failure policy with a circuit breaker
 - [ ] **5. Quality**: benchmarks vs. other libraries, docs site
 - [ ] **6. Extras**: metrics hooks, local deny-cache, Redis Cluster support
 - [ ] **v0.1.0 on PyPI**, once the features above are complete
