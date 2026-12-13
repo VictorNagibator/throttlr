@@ -47,7 +47,9 @@ to every rate of the reservation, atomically:
 [`cancel()`][throttlr.Reservation.cancel] refunds the whole estimate, for
 work that consumed nothing (for example, a request that failed before reaching
 the model). A reservation can be committed or cancelled once; `settled` tells
-whether it already was.
+whether it already was. A second `commit()` or `cancel()` started while the
+first is still waiting for the backend raises `RuntimeError` instead of
+applying the correction twice.
 
 A reservation that is never committed, because the handler crashed, keeps its
 estimate. That errs on the side of the budget.
