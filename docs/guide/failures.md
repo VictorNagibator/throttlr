@@ -1,0 +1,74 @@
+# Backend failures
+
+When Redis is unreachable, the limiter cannot count. There is no right
+default for that moment: a login endpoint should refuse requests it cannot
+count, while a public catalogue should keep serving them. So the choice is
+explicit, per limiter.
+
+## The failure policy
+
+```python
+from throttlr import CircuitBreaker, Limiter
+from throttlr.backends import RedisBackend
+
+backend = RedisBackend.from_url("redis://localhost:6379/0", socket_timeout=0.5)
+breaker = CircuitBreaker(failure_threshold=5, recovery_timeout=10.0)
+
+catalogue = Limiter(backend, on_backend_error="allow", breaker=breaker)  # fail open
+login = Limiter(backend, on_backend_error="deny", breaker=breaker)  # fail closed
+```
+
+`on_backend_error` takes one of three values:
+
+| Value | When the backend fails |
+|---|---|
+| `"raise"` (default) | [`BackendError`][throttlr.BackendError] propagates to the caller. |
+| `"allow"` | The request is admitted (fail open): availability over strictness. |
+| `"deny"` | The request is refused (fail closed): strictness over availability. |
+
+With `"allow"` or `"deny"`, the result has `degraded=True`. Its quota is
+unknown, so `remaining` and `reset_after` are `0` and the HTTP integrations
+send no quota headers. A degraded denial behaves like any other: `enforce()`
+raises `RateLimitExceeded` and the integrations answer `429` with
+`Retry-After`, set to when the breaker will next try the backend.
+
+Each absorbed failure is logged at `WARNING` to the `throttlr.failure` logger,
+with the traceback.
+
+!!! tip "Set a socket timeout"
+    The policy only acts once redis-py gives up. Without a timeout, a request
+    to a server that stopped answering can hang for a long time. Pass
+    `socket_timeout` (and `socket_connect_timeout`) to `from_url`.
+
+## The circuit breaker
+
+When Redis is down, every request that still tries it waits for a timeout,
+piles up, and adds load to a server that is trying to come back. Every
+limiter therefore has a [`CircuitBreaker`][throttlr.CircuitBreaker]:
+
+```text
+closed --(threshold failures)--> open --(cooldown)--> half-open (one probe)
+  ^                                ^                        |
+  +----------- probe succeeded ----+---- probe failed ------+
+```
+
+- After `failure_threshold` consecutive failures (5 by default) the circuit
+  **opens**: calls fail at once with
+  [`CircuitOpenError`][throttlr.CircuitOpenError], a subclass of
+  `BackendError`, without touching the backend. The failure policy handles it
+  like any other failure.
+- After `recovery_timeout` seconds (10 by default), one call is let through
+  as a **probe**. Its success closes the circuit; its failure opens it for
+  another cooldown.
+
+The breaker's state lives in the process: each process judges for itself
+whether it can reach the backend. Limiters that share a backend should share a
+breaker, as in the example above, so they react to an outage together.
+`breaker.state` tells where it stands, for health checks and metrics.
+
+## Reservations during an outage
+
+A reservation admitted by the `"allow"` policy charged nothing, so its
+`commit()` does nothing. A `commit()` that itself fails always raises
+`BackendError`: the policy decides admissions, and a commit is not one. The
+reservation stays open, so the commit can be retried.

@@ -1,0 +1,17 @@
+# API reference
+
+Everything listed here is public and imported from `throttlr` itself, except
+for the backends (`throttlr.backends`), the HTTP integrations
+(`throttlr.integrations.*`) and the header helpers (`throttlr.headers`).
+Anything else is an implementation detail and may change without notice.
+
+| Page | Contents |
+|---|---|
+| [Limiter](limiter.md) | `Limiter`, `Reservation`, `RateSpec`, `FailurePolicy` |
+| [Rates and results](rates.md) | `Rate`, `RateLimitResult` |
+| [Algorithms](algorithms.md) | the five algorithms and the `Algorithm` protocol |
+| [Backends](backends.md) | `MemoryBackend`, `RedisBackend` and the `Backend` protocol |
+| [Circuit breaker](breaker.md) | `CircuitBreaker`, `BreakerState` |
+| [Clocks](clocks.md) | `Clock`, `MonotonicClock`, `ManualClock` |
+| [Exceptions](exceptions.md) | the exception hierarchy |
+| [HTTP integrations](integrations.md) | FastAPI dependency, ASGI middleware, key functions, headers |

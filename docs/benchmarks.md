@@ -3,8 +3,8 @@
 throttlr compared with [`limits`](https://github.com/alisaifee/limits), the
 library behind slowapi, on the same machine, the same Redis and the same
 client library (redis-py). The script is
-[`benchmarks/bench.py`](../benchmarks/bench.py); the
-[Benchmarks workflow](../.github/workflows/benchmarks.yml) runs it on a GitHub
+[`benchmarks/bench.py`](https://github.com/VictorNagibator/throttlr/blob/main/benchmarks/bench.py); the
+[Benchmarks workflow](https://github.com/VictorNagibator/throttlr/blob/main/.github/workflows/benchmarks.yml) runs it on a GitHub
 runner against Redis 8.
 
 Numbers below: Python 3.13.18 on Linux x86_64, 4 CPUs; throttlr 0.0.1, limits 5.8.0, redis 8.2.0. Shared runners are noisy, and absolute numbers vary from
