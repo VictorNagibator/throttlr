@@ -72,7 +72,8 @@ in the `RateLimit` header while listing every rate in `RateLimit-Policy`.
 
 ## Keys
 
-The key says *who* is limited. It is any non-empty string; prefixes such as
+The key says *who* is limited. It is any non-empty string that does not
+start with `}` (see [Redis Cluster](backends.md#redis-cluster)); prefixes such as
 `user:`, `ip:` or `login:` keep different limits on the same id apart.
 Storage keys are built as `<prefix>:{<key>}:<algorithm>:<rate>`, so:
 

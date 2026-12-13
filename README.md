@@ -123,7 +123,9 @@ limiter = Limiter(backend)  # same API as above
 Every call is exactly one round-trip: a Lua script evaluates all rates of a
 compound limit and commits them all-or-nothing inside Redis, using the server's
 clock so that clock skew between hosts cannot inflate anyone's quota. Tested
-against Redis 6.2, 7, 8 and Valkey 8.
+against Redis 6.2, 7, 8, Valkey 8 and a three-node Redis Cluster
+(`RedisBackend.from_url(url, cluster=True)`): the key is a hash tag, so all
+rates of a compound limit share a slot and stay atomic.
 
 ### Reservations: limit by a cost you only know afterwards
 
@@ -373,10 +375,10 @@ two can never silently diverge.
 - [x] **5. Quality**
   - [x] benchmarks vs. other libraries
   - [x] [docs site](https://victornagibator.github.io/throttlr/)
-- [ ] **6. Extras**
+- [x] **6. Extras**
   - [x] metrics hooks (Prometheus, OpenTelemetry)
   - [x] local deny-cache
-  - [ ] Redis Cluster support
+  - [x] Redis Cluster support
 - [ ] **v0.1.0 on PyPI**, once the features above are complete
 
 Design decisions are documented in [docs/design.md](docs/design.md).

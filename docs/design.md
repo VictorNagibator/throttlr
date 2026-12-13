@@ -431,3 +431,44 @@ less; otherwise it goes to the backend as usual.
   durations are compared, so it need not agree with the Redis server clock.
 * Hooks report cached decisions with `cached=True` and `duration=0.0`; the
   metrics carry a `cached` label.
+
+## D21. Redis Cluster: one key, one slot
+
+**Context.** A compound limit is atomic because one script reads and writes
+every rate. In Redis Cluster a script may only touch keys of one slot, and
+redis-py refuses to send a multi-key command whose keys hash to different
+slots.
+
+**Decision.** Storage keys put the caller's key in a hash tag,
+`<prefix>:{<key>}:<algorithm>:<rate>` (the layout has been there since the
+first Redis backend), so only the key decides the slot. `RedisBackend` accepts
+a `redis.asyncio.RedisCluster` client (`from_url(..., cluster=True)`); the
+scripts and the protocol are unchanged.
+
+**Consequences.**
+
+* All rates of one key share a node; different keys spread over the cluster.
+  A hot key cannot be split across nodes, which is the price of atomicity.
+  A single node serves far more decisions per second than any one client
+  should be allowed.
+* A key starting with `}` would make an empty tag (`{}`), and Redis would hash
+  each storage key whole. The limiter rejects such keys with `ValueError` on
+  every backend, so behaviour does not change between development and a
+  cluster; a property test checks that every other key keeps all rates of a
+  call in one slot. Braces elsewhere in a key are harmless: the tag ends at
+  the first `}`, the same for every rate. The prefix may contain no braces.
+* redis-py routes `EVALSHA` by its keys, follows `MOVED`/`ASK` and retries
+  `TRYAGAIN` during resharding. `NOSCRIPT` is per node and handled as before,
+  by falling back to `EVAL`. Cluster client errors (`RedisClusterException`)
+  do not derive from `RedisError`, so the backend maps both to
+  `BackendError`, and the failure policy applies to them.
+* `clear()` relies on redis-py: `scan_iter` visits every primary, and `UNLINK`
+  of many keys is split by slot.
+* The deny-cache and the circuit breaker work per process, as before. The
+  breaker sees the cluster as one backend: a dead node opens it for all keys,
+  including the keys on healthy nodes. Per-node breakers would need slot
+  information the backend protocol does not expose. Revisit this if partial
+  outages turn out to matter.
+* CI starts three primaries in one container on the host network and runs the
+  cluster tests there: keys on every node, concurrency, parity with the
+  memory backend, script reloading, `clear()` and decoded clients.

@@ -8,6 +8,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Redis Cluster: `RedisBackend` accepts a `redis.asyncio.RedisCluster` client, and
+  `RedisBackend.from_url(url, cluster=True)` creates one. Compound limits stay atomic: the
+  key is a hash tag, so all rates of a call share a slot.
 - Deny-cache: `Limiter(..., deny_cache=DenyCache())` repeats denials locally, per rate,
   until their `retry_after`, so blocked clients cost no backend round trip. Refunds through
   the limiter clear the affected entries. Hooks get `LimitEvent.cached`, and the Prometheus
@@ -83,6 +86,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Keys starting with `}` are rejected with `ValueError`: they would make an empty Redis
+  Cluster hash tag and split the rates of one call over several slots.
 - `RedisBackend` stores each state as packed little-endian doubles in a plain string
   key (one `GET`, one `SET ... PX`) instead of a hash, and exchanges script arguments and
   replies as packed doubles instead of text. Server time per decision is about 15% lower,
