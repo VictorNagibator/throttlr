@@ -8,6 +8,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Deny-cache: `Limiter(..., deny_cache=DenyCache())` repeats denials locally, per rate,
+  until their `retry_after`, so blocked clients cost no backend round trip. Refunds through
+  the limiter clear the affected entries. Hooks get `LimitEvent.cached`, and the Prometheus
+  and OpenTelemetry metrics a `cached` label.
 - Hooks: `Limiter(..., hooks=[...])` calls each hook with a `LimitEvent` after every
   `hit`, `reserve` and reservation `commit`/`cancel` (operation, key, rates, cost, result,
   backend error, backend duration). A failing hook is logged to `throttlr.hooks` and skipped.

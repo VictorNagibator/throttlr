@@ -16,7 +16,7 @@ baseline. It focuses on the problems you meet **in production**:
 | **Compound limits leak.** "10/second *and* 1000/day" checked one by one means a request rejected by the daily limit has already spent a per-second token, and parallel requests race between the checks. | [Atomic compound limits](guide/rates.md#compound-limits): all rates are checked and charged all-or-nothing, in one round trip. |
 | **Cost is unknown upfront.** An LLM call should be limited by tokens, but you only know the count after the response. | [Reservations](guide/reservations.md): reserve an estimate, then `commit(actual)`. The difference is refunded or charged, atomically. |
 | **New limits are scary to roll out.** Too strict, and you cut off real users. | [Shadow mode](guide/shadow-mode.md): evaluate and report every decision without enforcing it. |
-| **Redis goes down.** Should every request fail? | An explicit [failure policy](guide/failures.md) (fail open or fail closed) with a circuit breaker. |
+| **Redis goes down.** Should every request fail? | An explicit [failure policy](guide/failures.md) (fail open or fail closed) with a circuit breaker, plus a [deny-cache](guide/deny-cache.md) so already-blocked clients do not reach Redis at all. |
 | **Limits are invisible.** | [Hooks](guide/metrics.md) report every decision, with ready-made Prometheus and OpenTelemetry metrics. |
 | **Time makes tests slow and flaky.** | An [injectable clock](guide/testing.md): test your limits in microseconds, with exact assertions. |
 

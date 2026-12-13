@@ -66,6 +66,11 @@ whether it can reach the backend. Limiters that share a backend should share a
 breaker, as in the example above, so they react to an outage together.
 `breaker.state` tells where it stands, for health checks and metrics.
 
+!!! tip "Keep blocked clients blocked"
+    With a [deny-cache](deny-cache.md), clients that were already denied
+    before the outage stay denied, with their real `retry_after`, even under
+    `"allow"`: the cache answers before the backend is tried.
+
 ## Reservations during an outage
 
 A reservation admitted by the `"allow"` policy charged nothing, so its

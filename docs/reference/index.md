@@ -12,6 +12,7 @@ Anything else is an implementation detail and may change without notice.
 | [Algorithms](algorithms.md) | the five algorithms and the `Algorithm` protocol |
 | [Backends](backends.md) | `MemoryBackend`, `RedisBackend` and the `Backend` protocol |
 | [Circuit breaker](breaker.md) | `CircuitBreaker`, `BreakerState` |
+| [Deny-cache](deny-cache.md) | `DenyCache` |
 | [Hooks](hooks.md) | `LimitEvent`, `Hook`, the Prometheus and OpenTelemetry hooks |
 | [Clocks](clocks.md) | `Clock`, `MonotonicClock`, `ManualClock` |
 | [Exceptions](exceptions.md) | the exception hierarchy |

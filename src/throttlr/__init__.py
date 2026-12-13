@@ -16,6 +16,7 @@ from throttlr.algorithms import (
 from throttlr.backends import Backend, MemoryBackend
 from throttlr.breaker import BreakerState, CircuitBreaker
 from throttlr.clock import Clock, ManualClock, MonotonicClock
+from throttlr.deny_cache import DenyCache
 from throttlr.exceptions import (
     BackendError,
     CircuitOpenError,
@@ -41,6 +42,7 @@ __all__ = [
     "CircuitBreaker",
     "CircuitOpenError",
     "Clock",
+    "DenyCache",
     "FailurePolicy",
     "FixedWindow",
     "Hook",

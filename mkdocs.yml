@@ -102,6 +102,7 @@ nav:
       - Shadow mode: guide/shadow-mode.md
       - Backend failures: guide/failures.md
       - Metrics and hooks: guide/metrics.md
+      - Deny-cache: guide/deny-cache.md
       - FastAPI and Starlette: guide/fastapi.md
       - Testing: guide/testing.md
   - API reference:
@@ -112,6 +113,7 @@ nav:
       - Backends: reference/backends.md
       - Circuit breaker: reference/breaker.md
       - Hooks: reference/hooks.md
+      - Deny-cache: reference/deny-cache.md
       - Clocks: reference/clocks.md
       - Exceptions: reference/exceptions.md
       - HTTP integrations: reference/integrations.md

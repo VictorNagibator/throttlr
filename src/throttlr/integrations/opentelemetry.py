@@ -20,14 +20,15 @@ Two instruments are recorded, under the meter ``throttlr``:
     ``throttlr.operation`` (``hit``, ``reserve``, ``commit``),
     ``throttlr.limit`` (the rates, e.g. ``10/s; 1000/d``),
     ``throttlr.outcome`` (``allowed``, ``denied``, ``error``),
-    ``throttlr.shadow`` and ``throttlr.degraded`` (booleans), and
+    ``throttlr.shadow``, ``throttlr.degraded`` and ``throttlr.cached``
+    (booleans; ``throttlr.cached`` marks denials repeated by the deny-cache), and
     ``error.type`` (the exception class) when the backend failed.
 
 ``throttlr.backend.duration`` (histogram, ``s``)
     Time spent in the backend per operation, failed attempts included.
     Attributes: ``throttlr.limiter``, ``throttlr.operation``, and
     ``error.type`` when the backend failed. Operations that did not reach the
-    backend (an open circuit) are not recorded.
+    backend (an open circuit, the deny-cache) are not recorded.
 
 The client key is never an attribute: it is unbounded, and every distinct
 value would create a new time series.
@@ -103,6 +104,7 @@ class OpenTelemetryHook:
                 "throttlr.outcome": event.outcome,
                 "throttlr.shadow": result is not None and result.shadow,
                 "throttlr.degraded": result is not None and result.degraded,
+                "throttlr.cached": event.cached,
             },
         )
         if event.duration > 0:

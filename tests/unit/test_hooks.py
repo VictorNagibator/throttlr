@@ -284,6 +284,7 @@ class TestPrometheus:
                     "outcome": outcome,
                     "shadow": "false",
                     "degraded": "false",
+                    "cached": "false",
                 },
             )
 
@@ -318,6 +319,7 @@ class TestPrometheus:
             "outcome": "denied",
             "shadow": "false",
             "degraded": "true",
+            "cached": "false",
         }
         assert registry.get_sample_value("throttlr_decisions_total", labels) == 1
 
