@@ -1,9 +1,10 @@
 import asyncio
+import struct
 
 import pytest
 from redis.asyncio import Redis
 
-from throttlr import Limiter, ManualClock, Rate
+from throttlr import Limiter, ManualClock, MemoryBackend, Rate
 from throttlr.algorithms import GCRA, Algorithm, FixedWindow, SlidingLog, SlidingWindow, TokenBucket
 from throttlr.backends import Backend, Check, RedisBackend
 
@@ -37,12 +38,12 @@ async def test_compound_denial_writes_nothing(
 ) -> None:
     fast, slow = Check("t:{u}:fast", Rate(10, 1)), Check("t:{u}:slow", Rate(1, 3600))
     await backend.apply(algorithm, [fast, slow], 1)
-    before = await redis_client.hgetall(fast.key)
+    before = await redis_client.get(fast.key)
 
     results = (await backend.apply(algorithm, [fast, slow], 1)).results
 
     assert [r.allowed for r in results] == [True, False]
-    assert await redis_client.hgetall(fast.key) == before
+    assert await redis_client.get(fast.key) == before
 
 
 @pytest.mark.parametrize("algorithm", ALGORITHMS)
@@ -169,3 +170,42 @@ async def test_reservation_round_trip(backend: RedisBackend, algorithm: Algorith
         result = await reservation.commit(10)
     assert result.remaining == 90
     assert (await limiter.hit("team", "100/day", cost=90)).allowed
+
+
+@pytest.mark.parametrize("algorithm", ALGORITHMS)
+async def test_state_is_stored_as_packed_doubles(redis_client: Redis, algorithm: Algorithm) -> None:
+    # The stored bytes are exactly the Python State tuple, value for value.
+    rate = Rate(5, 60)
+    backend = RedisBackend(redis_client, clock=ManualClock(start=1234.5678))
+    await backend.apply(algorithm, [Check("k", rate)], 2)
+    raw = await redis_client.get("k")
+    assert isinstance(raw, bytes)
+    stored = struct.unpack(f"<{len(raw) // 8}d", raw)
+    assert stored == algorithm.evaluate(None, rate, 2, 1234.5678).state
+
+
+async def test_long_sliding_log_matches_memory(redis_client: Redis) -> None:
+    # More entries than one struct call packs (64 entries = 128 doubles), so
+    # the chunked encoding and decoding are exercised.
+    rate = Rate(300, 3600)
+    redis_clock, memory_clock = ManualClock(start=10.0), ManualClock(start=10.0)
+    redis_backend = RedisBackend(redis_client, clock=redis_clock)
+    memory_backend = MemoryBackend(clock=memory_clock)
+    check = [Check("log", rate)]
+    first = 0.0
+    for step in range(320):
+        cost = 1 + step % 2
+        actual = await redis_backend.apply(SlidingLog(), check, cost)
+        expected = await memory_backend.apply(SlidingLog(), check, cost)
+        assert actual.results == expected.results
+        if step == 0:
+            first = actual.now
+        redis_clock.advance(0.37)
+        memory_clock.advance(0.37)
+    # A refund of the very first entry must find it among all the others.
+    actual = await redis_backend.adjust(SlidingLog(), check, -1, first)
+    expected = await memory_backend.adjust(SlidingLog(), check, -1, first)
+    assert actual.results == expected.results
+    raw = await redis_client.get("log")
+    assert raw is not None
+    assert len(raw) // 16 > 64

@@ -1,16 +1,14 @@
 -- Fixed window counter. Mirrors throttlr/algorithms/fixed_window.py line by
 -- line; the parity tests check that both give identical decisions.
 --
--- Hash fields: w = window index (floor(now / period)), u = cost used in it.
+-- State: { window index (floor(now / period)), cost used in that window }.
 
-local function evaluate(key, limit, period, cost, now)
+local function evaluate(state, limit, period, cost, now)
   local window = math.floor(now / period)
-  local stored = redis.call('HMGET', key, 'w', 'u')
-
   -- State from an earlier window is stale: the counter starts from zero.
   local used = 0
-  if stored[1] and tonumber(stored[1]) == window then
-    used = tonumber(stored[2])
+  if state and state[1] == window then
+    used = state[2]
   end
 
   local reset_after = math.max(0, (window + 1) * period - now)
@@ -22,7 +20,7 @@ local function evaluate(key, limit, period, cost, now)
       remaining = limit - used,
       reset_after = reset_after,
       retry_after = 0,
-      fields = { 'w', string.format('%.17g', window), 'u', string.format('%.17g', used) },
+      state = { window, used },
       ttl = reset_after,
     }
   end
@@ -33,17 +31,16 @@ local function evaluate(key, limit, period, cost, now)
     remaining = math.max(0, limit - used),
     reset_after = reset_after,
     retry_after = reset_after,
-    fields = {},
+    state = nil,
     ttl = reset_after,
   }
 end
 
-local function adjust(key, limit, period, delta, now, charged_at)
+local function adjust(state, limit, period, delta, now, charged_at)
   local window = math.floor(now / period)
-  local stored = redis.call('HMGET', key, 'w', 'u')
   local used = 0
-  if stored[1] and tonumber(stored[1]) == window then
-    used = tonumber(stored[2])
+  if state and state[1] == window then
+    used = state[2]
   end
   if delta >= 0 then
     used = used + delta
@@ -58,7 +55,7 @@ local function adjust(key, limit, period, delta, now, charged_at)
     remaining = math.max(0, limit - used),
     reset_after = reset_after,
     retry_after = 0,
-    fields = { 'w', string.format('%.17g', window), 'u', string.format('%.17g', used) },
+    state = { window, used },
     ttl = reset_after,
   }
 end

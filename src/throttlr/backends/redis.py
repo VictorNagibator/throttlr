@@ -14,14 +14,17 @@ replication: the default since Redis 5.
 
 from __future__ import annotations
 
+import hashlib
+import math
+import struct
 from collections.abc import Sequence
 from importlib.resources import files
 from types import TracebackType
-from typing import Any
+from typing import Any, NamedTuple
 
 from redis.asyncio import Redis
-from redis.commands.core import AsyncScript
-from redis.exceptions import RedisError
+from redis.client import NEVER_DECODE
+from redis.exceptions import NoScriptError, RedisError
 
 from throttlr.algorithms.base import Algorithm
 from throttlr.backends.base import Check, Outcome
@@ -43,6 +46,16 @@ _SCRIPTS = {
 
 # Values returned per check by _main.lua.
 _FIELDS_PER_CHECK = 4
+
+# Numbers cross the wire as packed little-endian doubles, both ways: exact,
+# and much cheaper than formatting and parsing text with 17 significant
+# digits, inside Redis and here. NaN stands for "absent".
+_ABSENT = math.nan
+
+
+class _Script(NamedTuple):
+    sha: str
+    source: str
 
 
 def _load_script_source(algorithm_name: str) -> str:
@@ -101,11 +114,10 @@ class RedisBackend:
         self._clock = clock
         self._clear_pattern = clear_pattern
         self._owns_client = False
-        # Registered lazily, once per algorithm. register_script() does no I/O:
-        # the returned object sends EVALSHA and transparently falls back to
-        # EVAL (loading the script) if Redis answers NOSCRIPT, e.g. after a
-        # restart or failover.
-        self._scripts: dict[str, AsyncScript] = {}
+        # Assembled lazily, once per algorithm. Calls send EVALSHA and fall
+        # back to EVAL (which loads the script) if Redis answers NOSCRIPT,
+        # e.g. after a restart or failover.
+        self._scripts: dict[str, _Script] = {}
 
     @classmethod
     def from_url(
@@ -139,7 +151,7 @@ class RedisBackend:
             ValueError: If the algorithm has no Redis implementation.
             BackendError: If Redis is unreachable or returns an error.
         """
-        return await self._run(algorithm, checks, cost, charged_at="")
+        return await self._run(algorithm, checks, cost, charged_at=_ABSENT)
 
     async def adjust(
         self,
@@ -154,7 +166,7 @@ class RedisBackend:
             ValueError: If the algorithm has no Redis implementation.
             BackendError: If Redis is unreachable or returns an error.
         """
-        return await self._run(algorithm, checks, delta, charged_at=repr(charged_at))
+        return await self._run(algorithm, checks, delta, charged_at=charged_at)
 
     async def clear(self) -> None:
         """Delete every key matching ``clear_pattern``.
@@ -194,32 +206,47 @@ class RedisBackend:
     # Internals
     # ------------------------------------------------------------------
     async def _run(
-        self, algorithm: Algorithm, checks: Sequence[Check], amount: int, charged_at: str
+        self, algorithm: Algorithm, checks: Sequence[Check], amount: int, charged_at: float
     ) -> Outcome:
-        """Call the algorithm's script; an empty ``charged_at`` means a hit, not an adjustment."""
+        """Call the algorithm's script; a NaN ``charged_at`` means a hit, not an adjustment."""
         script = self._script(algorithm)
         keys = [check.key for check in checks]
-        now = "" if self._clock is None else repr(self._clock.now())
-        args: list[str | int] = [amount, now, charged_at]
+        now = _ABSENT if self._clock is None else self._clock.now()
+        numbers = [float(amount), now, charged_at]
         for check in checks:
-            # repr() of a float round-trips exactly; Lua's tonumber() parses it.
-            args += [check.rate.limit, repr(check.rate.period)]
+            numbers += [check.rate.limit, check.rate.period]
+        args = struct.pack(f"<{len(numbers)}d", *numbers)
 
         try:
-            reply = await script(keys=keys, args=args)
+            try:
+                reply = await self._eval("EVALSHA", script.sha, keys, args)
+            except NoScriptError:
+                reply = await self._eval("EVAL", script.source, keys, args)
         except RedisError as exc:
             raise BackendError(f"Redis script for {algorithm.name!r} failed: {exc}") from exc
 
-        # One space-separated string (bytes unless decode_responses=True).
-        values = reply.split()
+        values = struct.unpack(f"<{_FIELDS_PER_CHECK * len(checks) + 1}d", reply)
         results = [
             self._parse(values, i * _FIELDS_PER_CHECK, check) for i, check in enumerate(checks)
         ]
         # The script appends the time it evaluated at, after the per-check values.
-        return Outcome(results, float(values[-1]))
+        return Outcome(results, values[-1])
 
-    def _script(self, algorithm: Algorithm) -> AsyncScript:
-        """Return the registered script for ``algorithm``, registering it on first use."""
+    async def _eval(self, command: str, script: str, keys: list[str], args: bytes) -> bytes:
+        """Send EVAL or EVALSHA and return the raw reply.
+
+        The reply is binary, so it must never be decoded, even when the client
+        was created with ``decode_responses=True``.
+        """
+        # evalsha() takes no options, so the generic (untyped) entry point it
+        # wraps is called directly to pass NEVER_DECODE.
+        reply: bytes = await self._client.execute_command(  # type: ignore[no-untyped-call]
+            command, script, len(keys), *keys, args, **{NEVER_DECODE: True}
+        )
+        return reply
+
+    def _script(self, algorithm: Algorithm) -> _Script:
+        """Return the script for ``algorithm``, assembling it on first use."""
         script = self._scripts.get(algorithm.name)
         if script is None:
             if algorithm.name not in _SCRIPTS:
@@ -227,24 +254,23 @@ class RedisBackend:
                     f"algorithm {algorithm.name!r} is not supported by RedisBackend; "
                     f"supported: {', '.join(sorted(_SCRIPTS))}"
                 )
-            script = self._client.register_script(_load_script_source(algorithm.name))
+            source = _load_script_source(algorithm.name)
+            # SHA-1 is how Redis names scripts (EVALSHA), not a security measure.
+            sha = hashlib.sha1(source.encode(), usedforsecurity=False).hexdigest()
+            script = _Script(sha, source)
             self._scripts[algorithm.name] = script
         return script
 
     @staticmethod
-    def _parse(values: list[Any], offset: int, check: Check) -> RateLimitResult:
-        """Turn one check's slice of the split script reply into a result.
-
-        ``int()`` and ``float()`` accept both ``bytes`` and ``str``, so this
-        works whether or not the client was created with ``decode_responses=True``.
-        """
+    def _parse(values: Sequence[float], offset: int, check: Check) -> RateLimitResult:
+        """Turn one check's slice of the unpacked script reply into a result."""
         allowed, remaining, reset_after, retry_after = values[offset : offset + _FIELDS_PER_CHECK]
         return RateLimitResult(
-            allowed=allowed in (b"1", "1"),
+            allowed=allowed == 1,
             limit=check.rate.limit,
             remaining=int(remaining),
-            reset_after=float(reset_after),
-            retry_after=float(retry_after),
+            reset_after=reset_after,
+            retry_after=retry_after,
             rate=check.rate,
         )
 

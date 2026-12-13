@@ -248,11 +248,11 @@ the parity test fail with a minimal counterexample within seconds.
 **Context.** The all-or-nothing logic, time source and reply format are the
 same for every algorithm; only the transition differs.
 
-**Decision.** Each `<algorithm>.lua` defines a local `evaluate()`, and
-`_main.lua` holds the shared driver. They are concatenated once at script
-registration. Floats travel as `%.17g` strings both ways, because Redis
-truncates Lua numbers to integers in replies and Lua's default formatting keeps
-only 14 digits.
+**Decision.** Each `<algorithm>.lua` defines local `evaluate()` and `adjust()`
+functions that take the stored state and return the decision with the state to
+store, like their Python counterparts; `_main.lua` holds the shared driver,
+which reads and writes the state. They are concatenated once, when the script
+is first used. Numbers travel as packed doubles both ways (D18).
 
 ## D13. HTTP integration: headers name every policy
 
@@ -304,17 +304,47 @@ still a single timestamp.
 change in behaviour, only in storage; a property test on exactly representable
 traffic checks that they agree on every field of every decision.
 
-## D17. The sliding log lives in one hash field
+## D17. The sliding log is a flat list in the state
 
-**Context.** The textbook Redis sliding log is a sorted set per key. Our Lua
-driver writes every algorithm's state with `HSET` and `PEXPIRE`, and the state
-model (D9) is a flat tuple of floats.
+**Context.** The textbook Redis sliding log is a sorted set per key. Every
+other algorithm keeps its state in the same place, through the same driver
+(D18), and the state model (D9) is a flat tuple of floats.
 
 **Decision.** The log is a flat `(time, cost, time, cost, ...)` tuple, stored
-in Redis as one space-separated string field. Same-instant requests merge
-into one entry.
+like any other state. Same-instant requests merge into one entry.
 
 **Consequences.** No special case in the driver or the memory backend, and the
-parity test covers it like any other algorithm. Parsing is O(entries), but
-so is a sorted set cleanup, and the log is bounded by `limit`: the algorithm
-is documented as the choice for small, strict limits.
+parity test covers it like any other algorithm. Reading the log is
+O(entries), but so is a sorted set cleanup, and the log is bounded by `limit`:
+the algorithm is documented as the choice for small, strict limits.
+
+## D18. Redis state and script arguments are packed doubles
+
+**Context.** The first scripts kept state in a hash (`HMGET`, then `HSET` and
+`PEXPIRE`) and exchanged numbers as text. Profiling inside Redis
+(`INFO commandstats`) showed where the time went: formatting one double with
+the 17 digits that make it exact (`%.17g`) costs about 2 µs, as much as a
+whole `GET`; parsing text back is not free either; and a sliding log of 50
+entries spent most of its 80 µs turning text into numbers and back.
+
+**Decision.** A key holds the algorithm state (the Python `State` tuple) as
+packed little-endian doubles in a plain string: one `GET` reads it, one
+`SET ... PX` writes it with its expiry. Script arguments and replies are
+packed doubles too, with NaN for "absent". The client reads replies with
+`NEVER_DECODE`, so a client created with `decode_responses=True` still works.
+Long states are packed in chunks, because `struct` passes values on the Lua
+stack.
+
+**Consequences.**
+
+* Server time per decision fell by about 15% on average (6 to 23% depending
+  on the algorithm and on whether the request is admitted), and by 60% for a
+  full sliding log; the client parses one binary string instead of text. The remaining fixed cost is mostly calling a script at all and `TIME`,
+  which D5 requires.
+* Doubles are exact, so the parity test (D11) is unaffected, and an
+  integration test checks that the stored bytes are exactly the `State` the
+  Python algorithm returns.
+* State is no longer readable with `redis-cli HGETALL`. Decode it with
+  `struct.unpack(f"<{len(raw) // 8}d", raw)`.
+* Keys written by earlier versions are hashes and make the scripts fail with
+  `WRONGTYPE`: clear them (`RedisBackend.clear()`) when upgrading from 0.0.1.

@@ -7,24 +7,38 @@
 -- limits safe.
 --
 -- KEYS[i]       storage key of the i-th rate (all share one hash tag)
--- ARGV[1]       cost of the request, or the signed correction in adjust mode
--- ARGV[2]       current time in seconds, or "" to use the server clock
--- ARGV[3]       "" for a hit; otherwise adjust mode, and this is the time of
+-- ARGV[1]       packed little-endian doubles, NaN meaning "absent":
+--   [1]         cost of the request, or the signed correction in adjust mode
+--   [2]         current time in seconds, or NaN to use the server clock
+--   [3]         NaN for a hit; otherwise adjust mode, and this is the time of
 --               the original charge
--- ARGV[2i+2]    limit of the i-th rate
--- ARGV[2i+3]    period of the i-th rate, in seconds
+--   [2i+2]      limit of the i-th rate
+--   [2i+3]      period of the i-th rate, in seconds
 --
--- evaluate(key, limit, period, cost, now) and
--- adjust(key, limit, period, delta, now, charged_at) return a table:
---   allowed, remaining, reset_after, retry_after, fields (flat list of hash
---   field/value pairs to store), ttl (seconds)
+-- evaluate(state, limit, period, cost, now) and
+-- adjust(state, limit, period, delta, now, charged_at) receive the stored
+-- state (nil if there is none) and return a table:
+--   allowed, remaining, reset_after, retry_after, state (to store if the
+--   request is committed), ttl (seconds)
+-- exactly like Algorithm.evaluate and Algorithm.adjust in Python.
 --
--- Reply: one space-separated string with 4 values per key: allowed (0/1),
--- remaining (int), reset_after and retry_after, then the time the script
--- evaluated at. Numbers travel as text because Redis truncates Lua numbers to
--- integers in replies, and sub-second precision matters here. One string
--- rather than an array: one format call per key here, one element to parse
--- on the client.
+-- Storage: each key is a plain string holding the algorithm state, a flat
+-- list of numbers (the Python State tuple), as packed little-endian doubles.
+-- Binary doubles are exact without any formatting, and decoding them is
+-- several times faster than parsing text, which matters for the sliding log.
+-- One GET reads a state, one SET ... PX writes it with its expiry.
+--
+-- Reply: packed little-endian doubles, 4 per key: allowed (0/1), remaining,
+-- reset_after and retry_after, then the time the script evaluated at.
+--
+-- Why binary, both ways: Redis truncates Lua numbers to integers in replies,
+-- so durations must travel as strings, and formatting a double with the 17
+-- digits that make it exact (%.17g) costs about 2 us inside Redis, as much
+-- as a whole GET. tonumber() on text arguments is not free either. Packed
+-- doubles are exact and cost a fraction of that, here and on the client.
+
+local ceil, max, min = math.ceil, math.max, math.min
+local pack, unpack_values = struct.pack, struct.unpack
 
 -- Server time is counted from 2025-01-01T00:00:00Z instead of the Unix epoch.
 -- Times are doubles, and their precision shrinks as they grow: at ~1.7e9 s
@@ -34,30 +48,81 @@
 -- divisor of a day still start at midnight UTC.
 local EPOCH = 1735689600
 
-local now
-if ARGV[2] == '' then
+-- Values per struct.pack / struct.unpack call. Both pass values on the Lua
+-- stack, which holds a few thousand at most: a long sliding log goes in chunks.
+local CHUNK = 128
+local formats = {}
+local function format_of(n)
+  local f = formats[n]
+  if not f then
+    f = '<' .. string.rep('d', n)
+    formats[n] = f
+  end
+  return f
+end
+
+local function decode(raw)
+  -- GET answers false for a missing key.
+  if not raw then
+    return nil
+  end
+  local n = #raw / 8
+  if n <= CHUNK then
+    local values = { unpack_values(format_of(n), raw) }
+    values[n + 1] = nil -- unpack also returns the next read position
+    return values
+  end
+  local values, done, pos = {}, 0, 1
+  while done < n do
+    local k = min(CHUNK, n - done)
+    local chunk = { unpack_values(format_of(k), raw, pos) }
+    pos = chunk[k + 1]
+    for j = 1, k do
+      values[done + j] = chunk[j]
+    end
+    done = done + k
+  end
+  return values
+end
+
+local function encode(values)
+  local n = #values
+  if n <= CHUNK then
+    return pack(format_of(n), unpack(values))
+  end
+  local parts = {}
+  for i = 1, n, CHUNK do
+    local j = min(n, i + CHUNK - 1)
+    parts[#parts + 1] = pack(format_of(j - i + 1), unpack(values, i, j))
+  end
+  return table.concat(parts)
+end
+
+local args = decode(ARGV[1])
+local amount = args[1]
+local now = args[2]
+local charged_at = args[3]
+if charged_at ~= charged_at then
+  charged_at = nil -- NaN: a hit, not an adjustment
+end
+
+if now ~= now then -- NaN: no test clock
   -- Server time: every application host sees the same clock, so a host
   -- with a skewed clock cannot get a bigger quota.
   local t = redis.call('TIME')
   now = (tonumber(t[1]) - EPOCH) + tonumber(t[2]) / 1000000
-else
-  now = tonumber(ARGV[2])
 end
 
-local amount = tonumber(ARGV[1])
-local charged_at = tonumber(ARGV[3]) -- nil for a hit
-
 local function store(key, d)
-  redis.call('HSET', key, unpack(d.fields))
-  -- PEXPIRE needs a positive integer; round up so state never expires early.
-  redis.call('PEXPIRE', key, math.max(1, math.ceil(d.ttl * 1000)))
+  -- PX needs a positive integer; round up so state never expires early.
+  redis.call('SET', key, encode(d.state), 'PX', max(1, ceil(d.ttl * 1000)))
 end
 
 local decisions = {}
 if charged_at then
   -- Adjust mode: corrections are unconditional, so every key is written.
   for i = 1, #KEYS do
-    local d = adjust(KEYS[i], tonumber(ARGV[2 * i + 2]), tonumber(ARGV[2 * i + 3]),
+    local d = adjust(decode(redis.call('GET', KEYS[i])), args[2 * i + 2], args[2 * i + 3],
       amount, now, charged_at)
     decisions[i] = d
     store(KEYS[i], d)
@@ -66,7 +131,8 @@ else
   -- Phase 1: evaluate every rate, write nothing.
   local all_allowed = true
   for i = 1, #KEYS do
-    local d = evaluate(KEYS[i], tonumber(ARGV[2 * i + 2]), tonumber(ARGV[2 * i + 3]), amount, now)
+    local d = evaluate(decode(redis.call('GET', KEYS[i])), args[2 * i + 2], args[2 * i + 3],
+      amount, now)
     decisions[i] = d
     if not d.allowed then
       all_allowed = false
@@ -84,8 +150,11 @@ end
 local reply = {}
 for i = 1, #KEYS do
   local d = decisions[i]
-  reply[i] = string.format('%d %d %.17g %.17g ', d.allowed and 1 or 0, d.remaining,
-    d.reset_after, d.retry_after)
+  local j = 4 * i - 4
+  reply[j + 1] = d.allowed and 1 or 0
+  reply[j + 2] = d.remaining
+  reply[j + 3] = d.reset_after
+  reply[j + 4] = d.retry_after
 end
-reply[#KEYS + 1] = string.format('%.17g', now)
-return table.concat(reply)
+reply[4 * #KEYS + 1] = now
+return encode(reply)
