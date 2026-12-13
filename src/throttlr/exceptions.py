@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "BackendError",
+    "CircuitOpenError",
     "RateLimitExceeded",
     "RateParseError",
     "ThrottlrError",
@@ -38,6 +39,21 @@ class BackendError(ThrottlrError):
     The limiter's failure policy (fail-open / fail-closed) decides whether this
     error propagates to the caller or is turned into an allow/deny decision.
     """
+
+
+class CircuitOpenError(BackendError):
+    """The circuit breaker is open: the backend was not called at all.
+
+    A :class:`BackendError`, so the failure policy and existing ``except
+    BackendError`` clauses treat it like the outage it stands for.
+
+    Attributes:
+        retry_after: Seconds until the breaker probes the backend again.
+    """
+
+    def __init__(self, retry_after: float) -> None:
+        self.retry_after = retry_after
+        super().__init__(f"circuit open: backend not called, next probe in {retry_after:.3f}s")
 
 
 class RateLimitExceeded(ThrottlrError):

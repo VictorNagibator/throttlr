@@ -14,9 +14,16 @@ from throttlr.algorithms import (
     TokenBucket,
 )
 from throttlr.backends import Backend, MemoryBackend
+from throttlr.breaker import BreakerState, CircuitBreaker
 from throttlr.clock import Clock, ManualClock, MonotonicClock
-from throttlr.exceptions import BackendError, RateLimitExceeded, RateParseError, ThrottlrError
-from throttlr.limiter import Limiter, RateSpec
+from throttlr.exceptions import (
+    BackendError,
+    CircuitOpenError,
+    RateLimitExceeded,
+    RateParseError,
+    ThrottlrError,
+)
+from throttlr.limiter import FailurePolicy, Limiter, RateSpec
 from throttlr.rate import Rate
 from throttlr.reservation import Reservation
 from throttlr.result import RateLimitResult
@@ -29,7 +36,11 @@ __all__ = [
     "Algorithm",
     "Backend",
     "BackendError",
+    "BreakerState",
+    "CircuitBreaker",
+    "CircuitOpenError",
     "Clock",
+    "FailurePolicy",
     "FixedWindow",
     "Limiter",
     "ManualClock",

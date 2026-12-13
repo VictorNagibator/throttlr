@@ -7,18 +7,19 @@ import functools
 import inspect
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Sequence
-from typing import ParamSpec, TypeAlias, TypeVar
+from typing import Literal, ParamSpec, TypeAlias, TypeVar, get_args
 
 from throttlr.algorithms.base import Algorithm
 from throttlr.algorithms.token_bucket import TokenBucket
 from throttlr.backends.base import Backend, Check
 from throttlr.backends.memory import MemoryBackend
-from throttlr.exceptions import RateLimitExceeded
+from throttlr.breaker import CircuitBreaker, failure_logger
+from throttlr.exceptions import BackendError, CircuitOpenError, RateLimitExceeded
 from throttlr.rate import Rate
 from throttlr.reservation import PendingReservation, Reservation
 from throttlr.result import RateLimitResult
 
-__all__ = ["Limiter", "RateSpec"]
+__all__ = ["FailurePolicy", "Limiter", "RateSpec"]
 
 #: Would-be denials of a limiter in shadow mode are logged here, at WARNING.
 #: A dedicated logger, so it can be routed or silenced on its own.
@@ -28,6 +29,10 @@ shadow_logger = logging.getLogger("throttlr.shadow")
 #: as ``"10/s"`` or ``"10/s; 1000/day"``, or an iterable of rates (e.g. the
 #: tuple returned by :meth:`Rate.parse_many`).
 RateSpec: TypeAlias = Rate | str | Iterable[Rate]
+
+#: What a limiter does when its backend fails: admit the request, deny it, or
+#: raise :class:`~throttlr.BackendError` to the caller.
+FailurePolicy: TypeAlias = Literal["allow", "deny", "raise"]
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -51,6 +56,15 @@ class Limiter:
             and each would-be denial is logged to the ``throttlr.shadow``
             logger. Use it to measure a new limit on live traffic before
             enforcing it.
+        on_backend_error: What to do when the backend fails
+            (:class:`~throttlr.BackendError`): ``"raise"`` (the default)
+            propagates the error, ``"allow"`` admits the request (fail open),
+            ``"deny"`` refuses it (fail closed). An admitted or refused request
+            gets a result with ``degraded=True``, whose quota is unknown, and
+            each absorbed failure is logged to the ``throttlr.failure`` logger.
+        breaker: The :class:`~throttlr.CircuitBreaker` that stops calling a
+            backend that keeps failing. Defaults to a fresh one for this
+            limiter; share one between limiters that share a backend.
 
     Note:
         A shadow limiter stores state exactly like an enforcing one, under the
@@ -67,7 +81,7 @@ class Limiter:
         (True, 1)
     """
 
-    __slots__ = ("_algorithm", "_backend", "_prefix", "_shadow")
+    __slots__ = ("_algorithm", "_backend", "_breaker", "_on_backend_error", "_prefix", "_shadow")
 
     def __init__(
         self,
@@ -76,14 +90,22 @@ class Limiter:
         *,
         prefix: str = "throttlr",
         shadow: bool = False,
+        on_backend_error: FailurePolicy = "raise",
+        breaker: CircuitBreaker | None = None,
     ) -> None:
         # Braces would break the Redis Cluster hash tag built in _storage_key.
         if not prefix or "{" in prefix or "}" in prefix:
             raise ValueError(f"prefix must be non-empty and contain no braces, got {prefix!r}")
         self._backend: Backend = backend if backend is not None else MemoryBackend()
         self._algorithm: Algorithm = algorithm if algorithm is not None else TokenBucket()
+        if on_backend_error not in get_args(FailurePolicy):
+            raise ValueError(
+                f"on_backend_error must be 'allow', 'deny' or 'raise', got {on_backend_error!r}"
+            )
         self._prefix = prefix
         self._shadow = shadow
+        self._on_backend_error: FailurePolicy = on_backend_error
+        self._breaker = breaker if breaker is not None else CircuitBreaker()
 
     @property
     def backend(self) -> Backend:
@@ -99,6 +121,16 @@ class Limiter:
     def shadow(self) -> bool:
         """Whether the limiter runs in shadow mode (counts, but never blocks)."""
         return self._shadow
+
+    @property
+    def on_backend_error(self) -> FailurePolicy:
+        """What the limiter does when the backend fails."""
+        return self._on_backend_error
+
+    @property
+    def breaker(self) -> CircuitBreaker:
+        """The circuit breaker guarding the backend."""
+        return self._breaker
 
     # ------------------------------------------------------------------
     # Core API
@@ -120,25 +152,30 @@ class Limiter:
             ``result.allowed`` (or use :meth:`enforce`). In shadow mode
             ``allowed`` is the would-be verdict and ``result.shadow`` is true:
             a caller that blocks on ``allowed`` itself must check ``shadow`` too.
+            If the backend failed and the failure policy decided, ``degraded``
+            is true.
 
         Raises:
+            BackendError: If the backend fails and ``on_backend_error`` is
+                ``"raise"`` (:class:`~throttlr.CircuitOpenError` while the
+                circuit breaker is open).
             ValueError: If ``key`` is empty, no rates are given, or ``cost`` is
                 not between 1 and the smallest rate limit (such a request could
                 never be admitted, which is a programming error rather than a
                 rate limit).
         """
         checks = self._checks(key, rates, cost)
-        outcome = await self._backend.apply(self._algorithm, checks, cost)
-        result = self._combine(outcome.results)
-        self._log_shadow_denial(key, result)
+        result, _ = await self._apply(key, checks, cost)
         return result
 
     async def enforce(self, key: str, *rates: RateSpec, cost: int = 1) -> RateLimitResult:
         """Like :meth:`hit`, but raise when the request is denied.
 
         Raises:
-            RateLimitExceeded: If the request is denied. The exception carries
-                the result, including ``retry_after``. Never in shadow mode.
+            RateLimitExceeded: If the request is denied (also by the
+                ``"deny"`` failure policy). The exception carries the result,
+                including ``retry_after``. Never in shadow mode.
+            BackendError: As for :meth:`hit`.
         """
         result = await self.hit(key, *rates, cost=cost)
         if not result.allowed and not result.shadow:
@@ -171,22 +208,25 @@ class Limiter:
             mode, where the body runs and ``commit`` of a would-be denial
             charges nothing).
 
+            If the backend fails, ``on_backend_error`` applies as for
+            :meth:`hit`. A reservation admitted by the ``"allow"`` policy
+            charged nothing, and its ``commit`` does nothing.
+
         Raises:
             ValueError: Immediately, for the same invalid arguments as :meth:`hit`.
         """
         checks = self._checks(key, rates, cost)
 
         async def make() -> Reservation:
-            outcome = await self._backend.apply(self._algorithm, checks, cost)
-            result = self._combine(outcome.results)
-            self._log_shadow_denial(key, result)
+            result, charged_at = await self._apply(key, checks, cost)
             return Reservation(
                 backend=self._backend,
                 algorithm=self._algorithm,
+                breaker=self._breaker,
                 checks=checks,
                 estimate=cost,
                 result=result,
-                charged_at=outcome.now,
+                charged_at=charged_at,
                 combine=self._combine,
             )
 
@@ -259,6 +299,54 @@ class Limiter:
         _validate_cost(cost, normalized)
         return [Check(self._storage_key(key, rate), rate) for rate in normalized]
 
+    async def _apply(
+        self, key: str, checks: Sequence[Check], cost: int
+    ) -> tuple[RateLimitResult, float]:
+        """Charge ``cost`` through the breaker; apply the failure policy if needed.
+
+        Returns the result and the backend time of the charge (``0.0`` for a
+        degraded result, which charged nothing).
+        """
+        try:
+            outcome = await self._breaker.call(
+                lambda: self._backend.apply(self._algorithm, checks, cost)
+            )
+        except BackendError as exc:
+            if self._on_backend_error == "raise":
+                raise
+            result = self._degraded(key, checks, exc)
+            charged_at = 0.0
+        else:
+            result = self._combine(outcome.results)
+            charged_at = outcome.now
+        self._log_shadow_denial(key, result)
+        return result, charged_at
+
+    def _degraded(self, key: str, checks: Sequence[Check], exc: BackendError) -> RateLimitResult:
+        """The decision of the failure policy, for a backend that failed with ``exc``."""
+        allowed = self._on_backend_error == "allow"
+        # One message per real failure. Calls short-circuited by the open
+        # breaker stay silent: the breaker logged the outage when it opened.
+        if not isinstance(exc, CircuitOpenError):
+            failure_logger.warning(
+                "backend failed, failing %s for key=%r: %s",
+                "open" if allowed else "closed",
+                key,
+                exc,
+                exc_info=exc,
+            )
+        rate = min((check.rate for check in checks), key=lambda r: r.limit)
+        return RateLimitResult(
+            allowed=allowed,
+            limit=rate.limit,
+            remaining=0,
+            reset_after=0.0,
+            retry_after=0.0 if allowed else self._breaker.retry_after,
+            shadow=self._shadow,
+            degraded=True,
+            rate=rate,
+        )
+
     def _combine(self, results: Sequence[RateLimitResult]) -> RateLimitResult:
         """Merge per-rate results and mark them as shadow results if needed."""
         result = _combine(results)
@@ -289,7 +377,8 @@ class Limiter:
     def __repr__(self) -> str:
         return (
             f"Limiter(backend={self._backend!r}, algorithm={self._algorithm!r}, "
-            f"prefix={self._prefix!r}, shadow={self._shadow!r})"
+            f"prefix={self._prefix!r}, shadow={self._shadow!r}, "
+            f"on_backend_error={self._on_backend_error!r})"
         )
 
 

@@ -27,6 +27,9 @@ class RateLimitResult:
         shadow: True if the limiter runs in shadow mode. ``allowed`` is then
             the *would-be* decision and the request was let through anyway:
             useful for measuring the impact of a new limit before enforcing it.
+        degraded: True if the backend failed and the limiter's failure policy
+            (``on_backend_error="allow"`` or ``"deny"``) decided instead. The
+            quota is then unknown: ``remaining`` and ``reset_after`` are ``0``.
         rate: The rate this result describes. For a compound limit it is the
             *binding* rate (the one that denied the request, or the one
             closest to running out), which is what HTTP headers report.
@@ -39,6 +42,7 @@ class RateLimitResult:
     reset_after: float
     retry_after: float = 0.0
     shadow: bool = False
+    degraded: bool = False
     rate: Rate | None = None
 
     def __post_init__(self) -> None:

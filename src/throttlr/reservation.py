@@ -16,7 +16,8 @@ Call :meth:`Reservation.cancel` when it is known that nothing was consumed.
 
 With a limiter in shadow mode, ``async with`` never raises: a would-be denial
 runs the body anyway, charges nothing (as enforcement would), and its
-``commit`` is a no-op.
+``commit`` is a no-op. So is the ``commit`` of a reservation admitted by the
+``on_backend_error="allow"`` failure policy: it charged nothing either.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from typing import Any
 
 from throttlr.algorithms.base import Algorithm
 from throttlr.backends.base import Backend, Check
+from throttlr.breaker import CircuitBreaker
 from throttlr.exceptions import RateLimitExceeded
 from throttlr.result import RateLimitResult
 
@@ -42,12 +44,15 @@ class Reservation:
         estimate: The cost charged up front.
         result: The decision on the estimate. If it was denied, nothing was
             charged and there is nothing to commit (in shadow mode, ``commit``
-            and ``cancel`` are then accepted and do nothing).
+            and ``cancel`` are then accepted and do nothing). If it is
+            ``degraded`` and allowed, nothing was charged either, and
+            ``commit`` and ``cancel`` do nothing.
     """
 
     __slots__ = (
         "_algorithm",
         "_backend",
+        "_breaker",
         "_charged_at",
         "_checks",
         "_combine",
@@ -61,6 +66,7 @@ class Reservation:
         *,
         backend: Backend,
         algorithm: Algorithm,
+        breaker: CircuitBreaker,
         checks: Sequence[Check],
         estimate: int,
         result: RateLimitResult,
@@ -69,11 +75,12 @@ class Reservation:
     ) -> None:
         self._backend = backend
         self._algorithm = algorithm
+        self._breaker = breaker
         self._checks = tuple(checks)
         self._charged_at = charged_at
         self._combine = combine
-        # A denied reservation charged nothing, so it starts out settled.
-        self._settled = not result.allowed
+        # A denied or degraded reservation charged nothing: it starts out settled.
+        self._settled = not result.allowed or result.degraded
         self.estimate = estimate
         self.result = result
 
@@ -100,15 +107,18 @@ class Reservation:
 
         Returns:
             The quota after the correction (``allowed`` is always ``True``),
-            or, for a would-be denial in shadow mode, :attr:`result` unchanged.
+            or :attr:`result` unchanged if nothing was charged (a would-be
+            denial in shadow mode, or a reservation admitted by the
+            ``"allow"`` failure policy).
 
         Raises:
             TypeError: If ``actual`` is not an int.
             ValueError: If ``actual`` is negative.
             RuntimeError: If the reservation was denied (outside shadow mode),
                 or already committed or cancelled.
-            BackendError: If the storage fails. The reservation stays open,
-                so the commit can be retried.
+            BackendError: If the storage fails, whatever the failure policy
+                (it decides admissions, and a commit is not one). The
+                reservation stays open, so the commit can be retried.
         """
         if isinstance(actual, bool) or not isinstance(actual, int):
             raise TypeError(f"actual must be an int, got {type(actual).__name__}")
@@ -121,11 +131,16 @@ class Reservation:
                 # the enforced world they simulate, so the commit does nothing.
                 return self.result
             raise RuntimeError("the reservation was denied: nothing was charged, nothing to commit")
+        if self.result.degraded:
+            # Admitted while the backend was down: nothing to correct.
+            return self.result
         if self._settled:
             raise RuntimeError("the reservation is already settled")
 
-        outcome = await self._backend.adjust(
-            self._algorithm, self._checks, actual - self.estimate, self._charged_at
+        outcome = await self._breaker.call(
+            lambda: self._backend.adjust(
+                self._algorithm, self._checks, actual - self.estimate, self._charged_at
+            )
         )
         # Only after the backend succeeded: a failed commit can be retried.
         self._settled = True
@@ -141,6 +156,8 @@ class Reservation:
     def __repr__(self) -> str:
         if not self.result.allowed:
             return f"<Reservation estimate={self.estimate} denied>"
+        if self.result.degraded:
+            return f"<Reservation estimate={self.estimate} degraded>"
         status = "settled" if self._settled else "open"
         return f"<Reservation estimate={self.estimate} {status}>"
 

@@ -156,7 +156,9 @@ class RateLimitMiddleware:
             # Let everything through untouched, see RateLimit.__call__.
             await self._app(scope, receive, send)
             return
-        headers = rate_limit_headers(result, self._rates, self._headers)
+        # A degraded result's quota is unknown: send Retry-After at most.
+        style = None if result.degraded else self._headers
+        headers = rate_limit_headers(result, self._rates, style)
 
         if not result.allowed:
             response = JSONResponse(
