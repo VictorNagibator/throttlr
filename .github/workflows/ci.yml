@@ -89,12 +89,15 @@ jobs:
       - run: uv sync --locked
       # Three primaries in one container on the host network, so the addresses
       # the nodes announce (127.0.0.1:700x) are the ones the client can reach.
+      # They listen on loopback only, which is what makes it acceptable to run
+      # the cluster bus without TLS (Redis 8.12+ requires saying so).
       - name: Start a three-node cluster
         run: |
           docker run -d --name cluster --network host redis:8-alpine sh -c '
             for port in 7000 7001 7002; do
-              redis-server --port $port --cluster-enabled yes \
-                --cluster-config-file nodes-$port.conf --save "" --appendonly no --daemonize yes
+              redis-server --port $port --bind 127.0.0.1 --cluster-enabled yes \
+                --cluster-config-file nodes-$port.conf --cluster-bus-port-protected-mode no \
+                --save "" --appendonly no --daemonize yes
             done
             for port in 7000 7001 7002; do
               until redis-cli -p $port ping >/dev/null 2>&1; do sleep 0.1; done
