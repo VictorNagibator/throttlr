@@ -20,7 +20,7 @@ that are never seen again, such as one-off IP addresses, do not leak memory.
 [`RedisBackend`][throttlr.backends.RedisBackend] shares limits between
 processes and hosts. It needs the `redis` extra
 (`pip install "throttlr[redis]"`) and Redis 6.2 or newer; CI also runs the
-test suite against Valkey 8.
+test suite against Valkey 8 and a three-node Redis Cluster.
 
 ```python
 from throttlr import Limiter
@@ -77,10 +77,40 @@ backend = RedisBackend(Redis(connection_pool=pool))
 and `UNLINK`, so it never blocks Redis. If you change the limiter's `prefix`,
 change `clear_pattern` too.
 
-!!! note "Redis Cluster"
-    Storage keys already carry a hash tag (`throttlr:{user:42}:...`), so all
-    rates of one key land in the same slot. Cluster support itself is on the
-    [roadmap](https://github.com/VictorNagibator/throttlr#roadmap).
+### Redis Cluster
+
+Pass `cluster=True` with the address of any node, or give the backend a
+`redis.asyncio.RedisCluster` client:
+
+```python
+backend = RedisBackend.from_url("redis://node-1:6379", cluster=True)
+
+# or, with a client you configure yourself:
+from redis.asyncio import RedisCluster
+
+backend = RedisBackend(RedisCluster.from_url("redis://node-1:6379"))
+```
+
+Everything works as on a single server, including atomic compound limits.
+The limiter puts the key in a hash tag (`throttlr:{user:42}:10/s`,
+`throttlr:{user:42}:1000/d`), so every rate of one key lives in the same slot,
+on the same node, and one script still decides them all. Different keys
+spread over the whole cluster. `clear()` scans every primary.
+
+Two things follow from the hash tag:
+
+- **Keys must not start with `}`.** That would make an empty hash tag, and
+  Redis would hash each storage key whole, scattering the rates of one call
+  over several slots. The limiter raises `ValueError` for such keys, with
+  every backend, so a key that works in development also works on a cluster.
+- **One key is one slot.** All traffic for `user:42` goes to one node. That
+  is what makes compound limits atomic, and it is rarely a problem: a single
+  Redis node handles far more requests per second than one client should be
+  allowed.
+
+During resharding, redis-py follows `MOVED` and `ASK` redirections and
+retries `TRYAGAIN`; requests that still fail become `BackendError` and go to
+your [failure policy](failures.md).
 
 ## Your own backend
 
