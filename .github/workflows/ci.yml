@@ -77,6 +77,45 @@ jobs:
           THROTTLR_REQUIRE_REDIS: "1"
           THROTTLR_REDIS_IMAGE: ${{ matrix.image }}
 
+  redis-cluster:
+    name: Redis Cluster
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          python-version: "3.13"
+      - run: uv sync --locked
+      # Three primaries in one container on the host network, so the addresses
+      # the nodes announce (127.0.0.1:700x) are the ones the client can reach.
+      - name: Start a three-node cluster
+        run: |
+          docker run -d --name cluster --network host redis:8-alpine sh -c '
+            for port in 7000 7001 7002; do
+              redis-server --port $port --cluster-enabled yes \
+                --cluster-config-file nodes-$port.conf --save "" --appendonly no --daemonize yes
+            done
+            for port in 7000 7001 7002; do
+              until redis-cli -p $port ping >/dev/null 2>&1; do sleep 0.1; done
+            done
+            redis-cli --cluster create 127.0.0.1:7000 127.0.0.1:7001 127.0.0.1:7002 \
+              --cluster-replicas 0 --cluster-yes
+            tail -f /dev/null'
+          for _ in $(seq 60); do
+            if docker exec cluster redis-cli -p 7000 cluster info | grep -q "cluster_state:ok"; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs cluster
+          exit 1
+      - name: Cluster tests
+        run: uv run pytest tests/integration/test_redis_cluster.py tests/unit/test_cluster_keys.py
+        env:
+          THROTTLR_REDIS_CLUSTER_URL: redis://127.0.0.1:7000
+          THROTTLR_REQUIRE_REDIS_CLUSTER: "1"
+
   build:
     name: Build distribution
     runs-on: ubuntu-latest
