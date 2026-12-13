@@ -193,9 +193,9 @@ HTTP integrations let every request through.
 * A shadow reservation that would have been denied runs its body (that is
   the point), charges nothing, and its `commit()` is a no-op: charging the
   work afterwards would make the counters diverge from the enforced system.
-* Logging is the only signal for now. A callback for metrics belongs to the
-  general metrics hooks (roadmap stage 6), so shadow mode gets no API of its
-  own that those hooks would later duplicate.
+* Logging is shadow mode's own signal. Counting would-be denials is the job of
+  the general metrics hooks (D19), where they are events with
+  `result.shadow=True`; shadow mode has no callback of its own.
 
 ## D8. Results mirror the IETF RateLimit headers
 
@@ -348,3 +348,45 @@ stack.
   `struct.unpack(f"<{len(raw) // 8}d", raw)`.
 * Keys written by earlier versions are hashes and make the scripts fail with
   `WRONGTYPE`: clear them (`RedisBackend.clear()`) when upgrading from 0.0.1.
+
+## D19. Hooks: one event per operation, synchronous, dependency-free
+
+**Context.** Limits need to be observable: how often each one denies, what a
+shadow limit would deny, how often the failure policy decides because Redis is
+down, how long the backend takes. Users run Prometheus, OpenTelemetry,
+StatsD or their own logging, and the core has no dependencies (D1).
+
+**Decision.** `Limiter(hooks=[...])` takes plain callables that receive a
+frozen `LimitEvent` after every operation: `hit` (which `enforce`, the
+decorator and the HTTP integrations go through), `reserve`, and a
+reservation's `commit` or `cancel`. The event carries the operation, the key,
+the rates, the cost, the result (or `None` if the operation failed without a
+decision), the backend error if any, and the time spent in the backend. The
+Prometheus and OpenTelemetry hooks are optional integrations
+(`throttlr[prometheus]`, `throttlr[opentelemetry]`).
+
+**Consequences.**
+
+* Hooks are synchronous. Metrics clients are synchronous and cheap; an async
+  hook would add an await to every request for nothing, and slow work belongs
+  in the user's own queue anyway.
+* A hook that raises is logged to `throttlr.hooks` and skipped, and the other
+  hooks still run: observing a limit must never break it.
+* An operation that never reached a decision for a reason other than the
+  backend (invalid arguments, cancellation) reports nothing: it is a bug or a
+  disconnect, not a rate limit event.
+* Without hooks the limiter does not even read the clock: the request path
+  costs the same as before (measured on the memory backend). One no-op hook
+  costs about 1.5 µs per call, mostly building the event.
+* The ready-made metrics never use the key as a label, since it is unbounded.
+  They label by the hook's name (`metrics.hook("api")`), the operation, the
+  rates (`"10/s; 1000/d"`, bounded when rates come from configuration) and the
+  outcome, plus `shadow` and `degraded`. Prometheus refuses to register a
+  metric twice, so the metrics live in one `PrometheusMetrics` object and each
+  limiter gets a lightweight hook from it.
+* `duration` covers the backend call, failed attempts included, and is `0.0`
+  when the backend was not called (an open circuit, or a commit with nothing
+  to correct); the histograms skip those, so an outage does not drag the
+  latency distribution to zero.
+* Tracing spans are not created: a span per rate limit check is mostly noise,
+  and a hook that wants one can add an event to the current span itself.
