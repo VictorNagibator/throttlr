@@ -84,3 +84,26 @@ async def test_does_not_close_a_borrowed_client() -> None:
 def test_repr() -> None:
     assert "time=server" in repr(RedisBackend(unreachable_client()))
     assert "ManualClock" in repr(RedisBackend(unreachable_client(), clock=ManualClock()))
+
+
+class FakeReplyClient(Redis):
+    """A client whose every command answers with a fixed reply."""
+
+    def __init__(self, reply: object) -> None:
+        super().__init__(host="127.0.0.1", port=1)
+        self.reply = reply
+
+    async def execute_command(self, *args: object, **options: object) -> object:
+        return self.reply
+
+
+@pytest.mark.parametrize("reply", [b"short", b"x" * 1000, "text", None, 42])
+async def test_unexpected_reply_becomes_backend_error(reply: object) -> None:
+    limiter = Limiter(RedisBackend(FakeReplyClient(reply)), on_backend_error="raise")
+    with pytest.raises(BackendError, match="unexpected reply"):
+        await limiter.hit("u", "1/s")
+
+
+async def test_unexpected_reply_follows_failure_policy() -> None:
+    limiter = Limiter(RedisBackend(FakeReplyClient(b"short")), on_backend_error="allow")
+    assert (await limiter.hit("u", "1/s")).allowed
