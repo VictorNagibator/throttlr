@@ -37,7 +37,11 @@ class TestConstruction:
         limiter = Limiter()
         assert isinstance(limiter.backend, MemoryBackend)
         assert isinstance(limiter.algorithm, TokenBucket)
+        assert limiter.prefix == "throttlr"
         assert "Limiter(" in repr(limiter)
+
+    def test_prefix(self) -> None:
+        assert Limiter(prefix="billing").prefix == "billing"
 
     @pytest.mark.parametrize("prefix", ["", "a{b", "a}b"])
     def test_rejects_bad_prefix(self, prefix: str) -> None:

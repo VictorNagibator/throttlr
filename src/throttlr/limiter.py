@@ -142,6 +142,11 @@ class Limiter:
         return self._algorithm
 
     @property
+    def prefix(self) -> str:
+        """The namespace of this limiter's storage keys."""
+        return self._prefix
+
+    @property
     def shadow(self) -> bool:
         """Whether the limiter runs in shadow mode (counts, but never blocks)."""
         return self._shadow
