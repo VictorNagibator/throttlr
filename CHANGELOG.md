@@ -6,6 +6,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-14
+
 ### Added
 
 - `Limiter.prefix` property, like the limiter's other settings. Use it to build a
@@ -110,5 +112,6 @@ The first public release.
 - Benchmarks against `limits` (`benchmarks/bench.py`, results in `docs/benchmarks.md`).
 - A runnable FastAPI example app (`examples/fastapi_app.py`).
 
-[Unreleased]: https://github.com/VictorNagibator/throttlr/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/VictorNagibator/throttlr/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/VictorNagibator/throttlr/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/VictorNagibator/throttlr/releases/tag/v0.1.0
