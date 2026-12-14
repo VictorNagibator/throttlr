@@ -2,6 +2,8 @@
 
 Thanks for considering a contribution! This guide keeps the codebase consistent.
 
+Found a security problem? Do not open an issue: see [SECURITY.md](SECURITY.md).
+
 ## Setup
 
 ```bash
