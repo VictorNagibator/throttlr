@@ -87,8 +87,10 @@ class RedisBackend:
             and comparable with :class:`~throttlr.backends.MemoryBackend`.
             Never set it in production: server time is what protects against
             clock skew between hosts.
-        clear_pattern: Keys deleted by :meth:`clear`. Matches the default
-            :class:`~throttlr.Limiter` prefix; change both together.
+        clear_pattern: Keys deleted by :meth:`clear`, as a Redis ``SCAN``
+            glob. The default matches the default :class:`~throttlr.Limiter`
+            prefix. A limiter with another prefix writes keys this pattern
+            does not match: pass ``f"{limiter.prefix}:*"`` for it.
 
     Example:
         .. code-block:: python
@@ -252,7 +254,15 @@ class RedisBackend:
         except _REDIS_ERRORS as exc:
             raise BackendError(f"Redis script for {algorithm.name!r} failed: {exc}") from exc
 
-        values = struct.unpack(f"<{_FIELDS_PER_CHECK * len(checks) + 1}d", reply)
+        # A reply of the wrong shape (a proxy or fork that mangles binary
+        # replies, a stale script under our SHA) is a backend failure like any
+        # other, so the limiter's failure policy must apply to it.
+        try:
+            values = struct.unpack(f"<{_FIELDS_PER_CHECK * len(checks) + 1}d", reply)
+        except (struct.error, TypeError) as exc:
+            raise BackendError(
+                f"Redis script for {algorithm.name!r} returned an unexpected reply: {reply!r:.80}"
+            ) from exc
         results = [
             self._parse(values, i * _FIELDS_PER_CHECK, check) for i, check in enumerate(checks)
         ]
