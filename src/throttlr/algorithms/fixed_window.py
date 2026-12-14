@@ -1,7 +1,8 @@
 """Fixed window counter.
 
 Time is cut into consecutive windows of ``rate.period`` seconds, aligned to the
-clock's zero. Each window has a counter; a request is admitted while the
+clock's zero: midnight UTC on Redis, an arbitrary point (often boot time) with
+the memory backend's monotonic clock. Each window has a counter; a request is admitted while the
 counter plus its cost stays within ``rate.limit``.
 
 Trade-offs:

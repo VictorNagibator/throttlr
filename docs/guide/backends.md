@@ -74,8 +74,16 @@ backend = RedisBackend(Redis(connection_pool=pool))
 
 `await backend.clear()` deletes every key matching `clear_pattern`
 (`"throttlr:*"` by default, matching the default limiter prefix) with `SCAN`
-and `UNLINK`, so it never blocks Redis. If you change the limiter's `prefix`,
-change `clear_pattern` too.
+and `UNLINK`, so it never blocks Redis. A limiter with another `prefix`
+writes keys the default pattern does not match, so pass its pattern explicitly:
+
+```python
+limiter = Limiter(backend, prefix="billing")
+backend = RedisBackend(client, clear_pattern=f"{limiter.prefix}:*")
+```
+
+The same goes for a shadow limiter with its own prefix that shares the
+backend: `clear()` leaves its keys alone unless the pattern covers them.
 
 ### Redis Cluster
 
