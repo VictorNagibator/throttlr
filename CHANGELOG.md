@@ -6,6 +6,22 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `Limiter.prefix` property, like the limiter's other settings. Use it to build a
+  matching `RedisBackend(clear_pattern=...)`.
+
+### Fixed
+
+- `RedisBackend` raises `BackendError` for a malformed script reply instead of letting
+  `struct.error` escape, so `on_backend_error` and the circuit breaker now apply to it.
+
+### Documentation
+
+- Where fixed and sliding windows start: at midnight UTC on Redis, at an arbitrary
+  point with the memory backend.
+- `clear_pattern` must match a limiter's non-default prefix.
+
 ## [0.1.0] - 2026-12-14
 
 The first public release.

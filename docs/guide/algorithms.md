@@ -44,6 +44,23 @@ limit, so keep it for small limits where precision matters, such as
 on). It is the cheapest, but a client can send the full limit at the end of
 one window and again at the start of the next: twice the limit in a moment.
 
+### Where windows start
+
+Fixed and sliding windows are cut into consecutive periods counted from the
+clock's zero, and that zero depends on the backend:
+
+- **Redis** counts server time from 2025-01-01 00:00 UTC. Any period that
+  divides a day evenly (a second, a minute, an hour, a day) therefore starts on
+  a UTC calendar boundary: `1000/day` resets at midnight UTC.
+- **Memory** uses `time.monotonic()`, whose zero is arbitrary (often the
+  machine's boot time). Windows have the right length, but `1000/day` resets at
+  some fixed time of day that has nothing to do with the calendar, and changes
+  after a reboot.
+
+Do not promise users a calendar reset ("your quota renews at midnight") unless
+you run on Redis. The token bucket, GCRA and sliding log have no windows, so
+this does not affect them.
+
 ## What is guaranteed
 
 Every algorithm is covered by property-based tests that check its guarantees
