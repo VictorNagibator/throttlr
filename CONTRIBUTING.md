@@ -23,12 +23,13 @@ CI runs the same commands on Python 3.10–3.14.
 
 ## Documentation
 
-The site in `docs/` is built with MkDocs Material; the API reference is
-generated from docstrings by mkdocstrings.
+The site in `docs/` is built with [Zensical](https://zensical.org/), the
+successor of Material for MkDocs, from `mkdocs.yml`; the API reference is
+generated from docstrings by mkdocstrings. Zensical needs Python 3.11 or newer.
 
 ```bash
-uv run mkdocs serve           # live preview at http://127.0.0.1:8000
-uv run mkdocs build --strict  # what CI runs: broken links fail the build
+uv run zensical serve           # live preview at http://127.0.0.1:8000
+uv run zensical build --strict  # what CI runs: broken links fail the build
 ```
 
 Docstrings may use reST cross-references (``:class:`~throttlr.Limiter` ``),

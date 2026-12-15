@@ -67,9 +67,11 @@ dev = [
     { include-group = "bench" },
     { include-group = "docs" },
 ]
+# Zensical, the successor of Material for MkDocs, reads mkdocs.yml. It needs
+# Python 3.11+, which only matters for the docs build, never for the package.
 docs = [
-    "mkdocs-material>=9.5",
     "mkdocstrings[python]>=0.27",
+    "zensical>=0.1.6 ; python_full_version >= '3.11'",
 ]
 lint = [
     "ruff>=0.8",

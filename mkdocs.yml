@@ -1,3 +1,4 @@
+# Built with Zensical (`uv run zensical build --strict`), which reads this file.
 site_name: throttlr
 site_description: Async-first, distributed rate limiting with atomic compound limits, cost reservations and shadow mode.
 site_url: https://victornagibator.github.io/throttlr/
@@ -18,6 +19,9 @@ exclude_docs: |
 
 theme:
   name: material
+  # Zensical's look of Material for MkDocs, as before the switch. Its default,
+  # "modern", changes fonts and icons.
+  variant: classic
   features:
     - content.code.copy
     - content.action.edit
