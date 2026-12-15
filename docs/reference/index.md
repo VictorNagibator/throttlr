@@ -7,7 +7,7 @@ Anything else is an implementation detail and may change without notice.
 
 | Page | Contents |
 |---|---|
-| [Limiter](limiter.md) | `Limiter`, `Reservation`, `RateSpec`, `FailurePolicy` |
+| [Limiter](limiter.md) | `Limiter`, `Reservation`, `SyncLimiter`, `SyncReservation`, `RateSpec`, `FailurePolicy` |
 | [Rates and results](rates.md) | `Rate`, `RateLimitResult` |
 | [Algorithms](algorithms.md) | the five algorithms and the `Algorithm` protocol |
 | [Backends](backends.md) | `MemoryBackend`, `RedisBackend` and the `Backend` protocol |
@@ -16,4 +16,4 @@ Anything else is an implementation detail and may change without notice.
 | [Hooks](hooks.md) | `LimitEvent`, `Hook`, the Prometheus and OpenTelemetry hooks |
 | [Clocks](clocks.md) | `Clock`, `MonotonicClock`, `ManualClock` |
 | [Exceptions](exceptions.md) | the exception hierarchy |
-| [HTTP integrations](integrations.md) | FastAPI dependency, ASGI middleware, key functions, headers |
+| [HTTP integrations](integrations.md) | FastAPI, ASGI, Flask and Django integrations, key functions, headers |
