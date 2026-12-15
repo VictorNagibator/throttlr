@@ -13,7 +13,7 @@ import threading
 from collections.abc import Sequence
 
 from throttlr.algorithms.base import Algorithm, State
-from throttlr.backends.base import Check, Outcome
+from throttlr.backends.base import Check, Outcome, peek_result
 from throttlr.clock import Clock, MonotonicClock
 
 __all__ = ["MemoryBackend"]
@@ -81,6 +81,22 @@ class MemoryBackend:
         results = [d.to_result(c.rate) for c, d in zip(checks, decisions, strict=True)]
         return Outcome(results, now)
 
+    async def peek(
+        self,
+        algorithm: Algorithm,
+        checks: Sequence[Check],
+        cost: int,
+    ) -> Outcome:
+        """Evaluate all checks without storing anything."""
+        with self._lock:
+            now = self._clock.now()
+            results = []
+            for check in checks:
+                entry = self._data.get(check.key)
+                state = entry[0] if entry is not None and entry[1] > now else None
+                results.append(peek_result(algorithm, state, check.rate, cost, now))
+        return Outcome(results, now)
+
     async def adjust(
         self,
         algorithm: Algorithm,
@@ -101,6 +117,12 @@ class MemoryBackend:
 
         results = [d.to_result(c.rate) for c, d in zip(checks, decisions, strict=True)]
         return Outcome(results, now)
+
+    async def reset(self, keys: Sequence[str]) -> None:
+        """Forget the state stored under ``keys``."""
+        with self._lock:
+            for key in keys:
+                self._data.pop(key, None)
 
     async def clear(self) -> None:
         """Forget all stored state."""

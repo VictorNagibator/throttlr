@@ -8,6 +8,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `Limiter.peek()` reports a limit without consuming it: whether a request of a given
+  cost would pass, and the quota left right now. For `/quota` endpoints and usage pages.
+- `Limiter.reset()` forgets what a key has consumed of the given rates (after a
+  successful login, when an operator lifts a block). The deny-cache forgets them too.
+- `Backend.peek()` and `Backend.reset()`, implemented by `MemoryBackend` and
+  `RedisBackend`, and `throttlr.backends.base.peek_result()` for custom backends.
+  **Custom backends must implement both methods** to satisfy the protocol.
 - `by_network(ipv4_prefix=32, ipv6_prefix=64)` key function in the Starlette and FastAPI
   integrations, to key clients by the network their address belongs to.
 

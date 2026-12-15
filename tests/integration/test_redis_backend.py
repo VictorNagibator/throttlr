@@ -223,3 +223,31 @@ async def test_deny_cache_answers_without_redis(
     assert not cached.allowed
     assert cached.retry_after == pytest.approx(results[-1].retry_after, abs=1.0)
     assert (await limiter.hit("other", "2/hour")).allowed
+
+
+@pytest.mark.parametrize("algorithm", ALGORITHMS)
+async def test_peek_writes_nothing(
+    backend: RedisBackend, redis_client: Redis, algorithm: Algorithm
+) -> None:
+    check = Check("t:{u}:k", Rate(3, 60))
+    result = (await backend.peek(algorithm, [check], 1)).results[0]
+    assert (result.allowed, result.remaining) == (True, 3)
+    assert await redis_client.exists(check.key) == 0
+
+    await backend.apply(algorithm, [check], 2)
+    before = await redis_client.get(check.key)
+    result = (await backend.peek(algorithm, [check], 2)).results[0]
+    assert (result.allowed, result.remaining) == (False, 1)
+    assert result.retry_after > 0
+    assert await redis_client.get(check.key) == before
+
+
+async def test_reset_deletes_only_its_keys(backend: RedisBackend, redis_client: Redis) -> None:
+    limiter = Limiter(backend)
+    await limiter.hit("u", "1/minute; 5/hour")
+    await limiter.hit("v", "1/minute")
+    await limiter.reset("u", "1/minute")
+    assert (await limiter.hit("u", "1/minute")).allowed
+    assert (await limiter.peek("u", "5/hour")).remaining == 4
+    assert not (await limiter.hit("v", "1/minute")).allowed
+    await backend.reset([])  # nothing to do, no round trip

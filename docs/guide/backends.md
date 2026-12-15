@@ -124,5 +124,7 @@ your [failure policy](failures.md).
 
 A backend is anything that implements the [`Backend`][throttlr.backends.Backend]
 protocol: `apply` evaluates a list of checks atomically and commits them all
-or none, `adjust` corrects an earlier charge for reservations, `clear` deletes
-everything.
+or none, `adjust` corrects an earlier charge for reservations, `peek`
+evaluates without writing (build each result with
+[`peek_result`][throttlr.backends.base.peek_result]), `reset` deletes given
+keys, and `clear` deletes everything.

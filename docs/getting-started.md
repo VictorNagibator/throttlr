@@ -73,6 +73,24 @@ except RateLimitExceeded as exc:
     print(f"slow down, retry in {exc.result.retry_after:.0f}s")
 ```
 
+## Look without consuming, start over
+
+[`peek()`][throttlr.Limiter.peek] reports a limit without charging anything,
+e.g. for a `/quota` endpoint. `remaining` is what is left right now, and
+`allowed` says whether a `hit()` of the same cost would pass:
+
+```python
+quota = await limiter.peek("user:42", "2/minute")
+print(quota.remaining)  # 2 on a fresh limit; a hit() would report 1
+```
+
+[`reset()`][throttlr.Limiter.reset] forgets what a key has consumed, e.g. the
+failed attempts of a user who has just logged in:
+
+```python
+await limiter.reset(f"login:{email}", "5/minute")
+```
+
 ## Limit a function
 
 The [`limit`][throttlr.Limiter.limit] decorator enforces a limit on every
