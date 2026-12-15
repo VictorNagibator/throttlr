@@ -81,11 +81,20 @@ A key function takes the Starlette `Request` and returns the key, either
 directly or as an awaitable.
 
 [`by_ip`][throttlr.integrations.starlette.by_ip] (the default) keys by the
-address of the direct peer. Behind a reverse proxy or a load balancer, that is
+address of the direct peer, and IPv6 clients by their `/64` network: one
+subscriber usually holds a whole `/64` and could otherwise switch to a fresh
+address, and a fresh quota, on every request.
+[`by_network`][throttlr.integrations.starlette.by_network] picks other prefix
+lengths, e.g. `key=by_network(ipv6_prefix=56)`.
+
+The address is the one of the direct peer. Behind a reverse proxy or a load balancer, that is
 the proxy, and all clients would share one limit. Configure your ASGI server
 to trust the proxy (`uvicorn --proxy-headers --forwarded-allow-ips=...`)
 rather than reading `X-Forwarded-For` yourself: clients can forge that header
-whenever the proxy is not the only way in.
+whenever the proxy is not the only way in. If the server reports no client
+address at all (an app on a Unix socket without trusted proxy headers), every
+request gets the key `ip:unknown` and all of them share one limit; throttlr
+logs a warning about it once.
 
 [`by_header`][throttlr.integrations.starlette.by_header] keys by a header,
 typically an API key. The value is **hashed** before it becomes part of a
