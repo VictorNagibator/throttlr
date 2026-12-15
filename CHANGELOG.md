@@ -6,6 +6,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Documentation
+
+- The site is built with Zensical, the successor of Material for MkDocs, which reaches
+  end of life on 2027-05-05. Same `mkdocs.yml`, same look.
+
 ## [0.1.1] - 2026-12-14
 
 ### Added

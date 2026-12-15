@@ -390,7 +390,7 @@ uv run pre-commit install    # lint + format on every commit
 uv run pytest --cov          # tests with coverage (threshold: 90%); Redis tests need Docker
 uv run mypy                  # strict type checking
 uv run ruff check . && uv run ruff format --check .
-uv run mkdocs serve          # docs site with live reload at http://127.0.0.1:8000
+uv run zensical serve        # docs site with live reload at http://127.0.0.1:8000
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for conventions (Conventional Commits, docstrings, tests).
