@@ -108,6 +108,8 @@ nav:
       - Metrics and hooks: guide/metrics.md
       - Deny-cache: guide/deny-cache.md
       - FastAPI and Starlette: guide/fastapi.md
+      - Synchronous code: guide/sync.md
+      - Flask and Django: guide/flask-django.md
       - Testing: guide/testing.md
   - API reference:
       - reference/index.md

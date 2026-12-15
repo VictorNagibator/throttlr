@@ -12,6 +12,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   end of life on 2027-05-05. Same `mkdocs.yml`, same look.
 ### Added
 
+- `SyncLimiter` and `SyncReservation` (`throttlr.sync`): blocking `hit`, `enforce`,
+  `peek`, `reset`, `reserve` and a decorator over any limiter, for Flask, Django,
+  Celery and scripts. The memory backend runs in the calling thread; other backends run
+  on one background event loop.
+- Flask integration (`throttlr[flask]` extra): the `RateLimit` view decorator and the
+  `RateLimitExtension` for a global limit.
+- Django integration (`throttlr[django]` extra): the `rate_limit` view decorator, sync
+  or async, and `RateLimitMiddleware`, configured through `settings.THROTTLR`.
 - `Limiter.peek()` reports a limit without consuming it: whether a request of a given
   cost would pass, and the quota left right now. For `/quota` endpoints and usage pages.
 - `Limiter.reset()` forgets what a key has consumed of the given rates (after a

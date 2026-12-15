@@ -43,6 +43,7 @@ fixed window, sliding window counter, sliding log, token bucket and **GCRA**.
 pip install throttlr                  # in-process limits, no dependencies
 pip install "throttlr[redis]"         # limits shared through Redis, Valkey or Redis Cluster
 pip install "throttlr[fastapi]"       # FastAPI dependency and ASGI middleware
+pip install "throttlr[flask]"         # or "throttlr[django]": sync views and middleware
 pip install "throttlr[prometheus]"    # or "throttlr[opentelemetry]": metrics
 ```
 
@@ -314,6 +315,33 @@ computed from the request, e.g. to charge by requested LLM tokens. Legacy
 `X-RateLimit-*` headers are one option away. A complete runnable service is in
 [examples/fastapi_app.py](examples/fastapi_app.py).
 
+### Synchronous code: Flask, Django, scripts
+
+`SyncLimiter` wraps a limiter with blocking methods (`hit`, `enforce`, `peek`,
+`reset`, `reserve` and a decorator) for code without an event loop. With the
+memory backend it runs in the calling thread; with Redis, on one background
+event loop shared by all threads.
+
+```python
+from flask import Flask
+from throttlr import Limiter, SyncLimiter
+from throttlr.backends import RedisBackend
+from throttlr.integrations.flask import RateLimit, RateLimitExtension
+
+limiter = SyncLimiter(Limiter(RedisBackend.from_url("redis://localhost:6379/0")))
+app = Flask(__name__)
+RateLimitExtension(app, limiter=limiter, rates="300/minute")  # every request
+
+
+@app.post("/v1/generate")
+@RateLimit(limiter, "10/minute; 500/day")  # one view
+def generate() -> str: ...
+```
+
+Django gets the same pair: a `@rate_limit(...)` view decorator and a
+`RateLimitMiddleware` configured through `settings.THROTTLR`. See
+[Flask and Django](https://victornagibator.github.io/throttlr/guide/flask-django/).
+
 ### Testing your limits
 
 Nothing reads the clock behind your back: give the memory backend a
@@ -376,6 +404,7 @@ two can never silently diverge.
   - [x] local deny-cache
   - [x] Redis Cluster support
 - [x] **v0.1.0 on PyPI**
+- [x] **0.1.2**: `peek` and `reset`, a synchronous API, Flask and Django integrations
 
 Design decisions are documented in [docs/design.md](docs/design.md).
 Benchmarks against `limits` are in [docs/benchmarks.md](docs/benchmarks.md).
