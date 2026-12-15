@@ -6,6 +6,21 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `by_network(ipv4_prefix=32, ipv6_prefix=64)` key function in the Starlette and FastAPI
+  integrations, to key clients by the network their address belongs to.
+
+### Fixed
+
+- `by_ip` keys IPv6 clients by their `/64` network instead of the full address. One
+  subscriber usually holds a whole `/64`, so it could switch addresses to get a fresh
+  quota on every request. IPv4-mapped IPv6 addresses now count as the IPv4 address they
+  carry. Stored state of IPv6 clients is keyed differently after the upgrade, so their
+  counters start over once.
+- `by_ip` logs a warning, once, when the server reports no client address: all such
+  requests share the limit of the key `ip:unknown`.
+
 ## [0.1.1] - 2026-12-14
 
 ### Added
