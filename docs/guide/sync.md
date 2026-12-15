@@ -10,8 +10,8 @@ from throttlr import Limiter, RateLimitExceeded, SyncLimiter
 limiter = SyncLimiter(Limiter())  # wraps an ordinary limiter
 
 result = limiter.hit("user:42", "10/second; 1000/day")
-limiter.enforce("user:42", "10/second")        # raises RateLimitExceeded
-quota = limiter.peek("user:42", "1000/day")    # consumes nothing
+limiter.enforce("user:42", "10/second")  # raises RateLimitExceeded
+quota = limiter.peek("user:42", "1000/day")  # consumes nothing
 limiter.reset("user:42", "10/second; 1000/day")
 
 

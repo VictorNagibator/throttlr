@@ -91,7 +91,7 @@ MIDDLEWARE = [
 ]
 
 THROTTLR = {
-    "LIMITER": "myproject.limits.limiter",       # an object or its dotted path
+    "LIMITER": "myproject.limits.limiter",  # an object or its dotted path
     "RATES": "300/minute",
     "KEY": "throttlr.integrations.django.by_ip",  # optional, the default
     "EXEMPT": "myproject.limits.is_health_check",  # optional
