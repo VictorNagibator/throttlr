@@ -51,6 +51,14 @@ class FlakyBackend:
         self._check()
         return await self.inner.adjust(algorithm, checks, delta, charged_at)
 
+    async def peek(self, algorithm: Algorithm, checks: Sequence[Check], cost: int) -> Outcome:
+        self._check()
+        return await self.inner.peek(algorithm, checks, cost)
+
+    async def reset(self, keys: Sequence[str]) -> None:
+        self._check()
+        await self.inner.reset(keys)
+
     async def clear(self) -> None:
         await self.inner.clear()
 

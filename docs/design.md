@@ -470,3 +470,33 @@ scripts and the protocol are unchanged.
 * CI starts three primaries in one container on the host network and runs the
   cluster tests there: keys on every node, concurrency, parity with the
   memory backend, script reloading, `clear()` and decoded clients.
+
+## D22. Peek reports the quota before the charge
+
+**Decision.** `Limiter.peek(key, rates, cost)` writes nothing. Per rate, its
+verdict and `retry_after` come from `evaluate(cost)`, as for a hit, but its
+`remaining` and `reset_after` come from `adjust(0)`: the quota as it is now,
+before any charge. `Limiter.reset(key, rates)` deletes the storage keys of
+those rates.
+
+**Why.** A hit reports what is left *after* its own charge. Peek is there for
+`/quota` endpoints and usage pages, which must show a fresh `"10/minute"` limit
+as 10 left, not 9. An adjustment by zero is already defined by every
+algorithm, in Python and in Lua, and it leaves the state unchanged, so peek
+needs no new per-algorithm code: `peek_result` combines the two decisions, and
+the Lua driver's peek mode does the same. The parity tests mix peeks into the
+random traffic.
+
+**Consequences.**
+
+* The answer is a snapshot. Concurrent requests may change the quota right
+  after it, so peek must never be used to decide and then `hit` without
+  checking the hit's own result.
+* Peek bypasses the deny-cache and sends no hook events: it decides nothing.
+  The failure policy and the circuit breaker apply as for a hit.
+* Reset needs the rates, because storage keys include the algorithm and the
+  rate. Finding a key's state without them would mean a `SCAN` of the whole
+  keyspace. Reset always raises on backend failure: silently doing nothing
+  would leave a client blocked that an operator meant to unblock. The
+  deny-cache forgets the rates before the backend call.
+* `Backend` gains `peek` and `reset`, which custom backends must implement.

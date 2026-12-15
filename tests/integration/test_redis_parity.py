@@ -1,7 +1,7 @@
 """Parity: the Lua scripts must decide exactly like the Python reference.
 
 Hypothesis generates random traffic against compound limits, mixing hits
-with reservation adjustments (refunds and extra charges); the same
+with reservation adjustments (refunds and extra charges) and peeks; the same
 requests go through MemoryBackend (pure Python algorithms) and RedisBackend
 (Lua), both driven by one ManualClock. Any divergence, such as a rounding
 difference, an off-by-one at a window edge or a missed commit, shows up as a
@@ -27,7 +27,7 @@ RATES = (Rate(5, 10), Rate(2, 3))
 # the client's last admitted hit (signed delta), for one of two clients.
 step = st.tuples(
     st.floats(min_value=0, max_value=8, allow_nan=False),
-    st.sampled_from(["hit", "adjust"]),
+    st.sampled_from(["hit", "adjust", "peek"]),
     st.integers(min_value=-2, max_value=3),
     st.sampled_from(["a", "b"]),  # two clients, to catch key mix-ups
 )
@@ -74,6 +74,10 @@ def test_redis_matches_reference(
                     when = charged_at[key]
                     expected = await reference.adjust(algorithm, checks, amount, when)
                     actual = await redis.adjust(algorithm, checks, amount, when)
+                elif kind == "peek":
+                    cost = 1 + abs(amount) % 2
+                    expected = await reference.peek(algorithm, checks, cost)
+                    actual = await redis.peek(algorithm, checks, cost)
                 else:
                     cost = 1 + abs(amount) % 2
                     expected = await reference.apply(algorithm, checks, cost)

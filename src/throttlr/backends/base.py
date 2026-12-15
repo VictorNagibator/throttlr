@@ -5,11 +5,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import NamedTuple, Protocol, runtime_checkable
 
-from throttlr.algorithms.base import Algorithm
+from throttlr.algorithms.base import Algorithm, State
 from throttlr.rate import Rate
 from throttlr.result import RateLimitResult
 
-__all__ = ["Backend", "Check", "Outcome"]
+__all__ = ["Backend", "Check", "Outcome", "peek_result"]
 
 
 class Check(NamedTuple):
@@ -66,6 +66,33 @@ class Backend(Protocol):
         """
         ...
 
+    async def peek(
+        self,
+        algorithm: Algorithm,
+        checks: Sequence[Check],
+        cost: int,
+    ) -> Outcome:
+        """Evaluate all checks like :meth:`apply` would, but write nothing.
+
+        Each result says whether a request of ``cost`` would be admitted by
+        its rate (``allowed``, ``retry_after``) and what the quota is *now*,
+        before any charge (``remaining``, ``reset_after``): see
+        :func:`peek_result`. Reads of several keys need not be atomic, since
+        nothing is written.
+
+        Args:
+            algorithm: The algorithm that defines the state.
+            checks: Rates with their storage keys. Keys are unique.
+            cost: Cost of the hypothetical request, already validated.
+
+        Returns:
+            One result per check, in the same order, and the evaluation time.
+
+        Raises:
+            BackendError: If the underlying storage fails.
+        """
+        ...
+
     async def adjust(
         self,
         algorithm: Algorithm,
@@ -93,6 +120,40 @@ class Backend(Protocol):
         """
         ...
 
+    async def reset(self, keys: Sequence[str]) -> None:
+        """Delete the state stored under ``keys``, so their limits start over.
+
+        Args:
+            keys: Storage keys, as in :attr:`Check.key`. Missing keys are ignored.
+
+        Raises:
+            BackendError: If the underlying storage fails.
+        """
+        ...
+
     async def clear(self) -> None:
         """Drop all state owned by this backend (handy in tests and admin tools)."""
         ...
+
+
+def peek_result(
+    algorithm: Algorithm, state: State | None, rate: Rate, cost: int, now: float
+) -> RateLimitResult:
+    """What :meth:`Backend.peek` reports for one rate, from its stored state.
+
+    ``evaluate`` gives the verdict for a request of ``cost``, but when it
+    admits the request, its ``remaining`` and ``reset_after`` already include
+    that request. An adjustment by zero leaves the state as it is and
+    describes the current quota, so that is where those two come from.
+    Backends that evaluate elsewhere (the Redis scripts) mirror this.
+    """
+    decision = algorithm.evaluate(state, rate, cost, now)
+    current = algorithm.adjust(state, rate, 0, now, now)
+    return RateLimitResult(
+        allowed=decision.allowed,
+        limit=rate.limit,
+        remaining=current.remaining,
+        reset_after=current.reset_after,
+        retry_after=decision.retry_after,
+        rate=rate,
+    )

@@ -17,3 +17,7 @@
 ::: throttlr.backends.Outcome
     options:
       heading_level: 3
+
+::: throttlr.backends.base.peek_result
+    options:
+      heading_level: 3

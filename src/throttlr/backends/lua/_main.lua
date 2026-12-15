@@ -10,10 +10,10 @@
 -- ARGV[1]       packed little-endian doubles, NaN meaning "absent":
 --   [1]         cost of the request, or the signed correction in adjust mode
 --   [2]         current time in seconds, or NaN to use the server clock
---   [3]         NaN for a hit; otherwise adjust mode, and this is the time of
---               the original charge
---   [2i+2]      limit of the i-th rate
---   [2i+3]      period of the i-th rate, in seconds
+--   [3]         mode: 0 hit, 1 adjust, 2 peek
+--   [4]         adjust mode: the time of the original charge; NaN otherwise
+--   [2i+3]      limit of the i-th rate
+--   [2i+4]      period of the i-th rate, in seconds
 --
 -- evaluate(state, limit, period, cost, now) and
 -- adjust(state, limit, period, delta, now, charged_at) receive the stored
@@ -101,10 +101,9 @@ end
 local args = decode(ARGV[1])
 local amount = args[1]
 local now = args[2]
-local charged_at = args[3]
-if charged_at ~= charged_at then
-  charged_at = nil -- NaN: a hit, not an adjustment
-end
+local mode = args[3]
+local charged_at = args[4]
+local MODE_ADJUST, MODE_PEEK = 1, 2
 
 if now ~= now then -- NaN: no test clock
   -- Server time: every application host sees the same clock, so a host
@@ -119,19 +118,35 @@ local function store(key, d)
 end
 
 local decisions = {}
-if charged_at then
+if mode == MODE_ADJUST then
   -- Adjust mode: corrections are unconditional, so every key is written.
   for i = 1, #KEYS do
-    local d = adjust(decode(redis.call('GET', KEYS[i])), args[2 * i + 2], args[2 * i + 3],
+    local d = adjust(decode(redis.call('GET', KEYS[i])), args[2 * i + 3], args[2 * i + 4],
       amount, now, charged_at)
     decisions[i] = d
     store(KEYS[i], d)
+  end
+elseif mode == MODE_PEEK then
+  -- Peek mode: nothing is written. The verdict and retry_after are those of
+  -- a request of this cost; remaining and reset_after describe the quota as
+  -- it is, from a zero adjustment (see Backend.peek).
+  for i = 1, #KEYS do
+    local state = decode(redis.call('GET', KEYS[i]))
+    local limit, period = args[2 * i + 3], args[2 * i + 4]
+    local d = evaluate(state, limit, period, amount, now)
+    local q = adjust(state, limit, period, 0, now, now)
+    decisions[i] = {
+      allowed = d.allowed,
+      remaining = q.remaining,
+      reset_after = q.reset_after,
+      retry_after = d.retry_after,
+    }
   end
 else
   -- Phase 1: evaluate every rate, write nothing.
   local all_allowed = true
   for i = 1, #KEYS do
-    local d = evaluate(decode(redis.call('GET', KEYS[i])), args[2 * i + 2], args[2 * i + 3],
+    local d = evaluate(decode(redis.call('GET', KEYS[i])), args[2 * i + 3], args[2 * i + 4],
       amount, now)
     decisions[i] = d
     if not d.allowed then
