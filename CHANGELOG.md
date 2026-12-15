@@ -6,10 +6,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Documentation
+## [0.1.2] - 2026-12-15
 
-- The site is built with Zensical, the successor of Material for MkDocs, which reaches
-  end of life on 2027-05-05. Same `mkdocs.yml`, same look.
 ### Added
 
 - `SyncLimiter` and `SyncReservation` (`throttlr.sync`): blocking `hit`, `enforce`,
@@ -39,6 +37,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   counters start over once.
 - `by_ip` logs a warning, once, when the server reports no client address: all such
   requests share the limit of the key `ip:unknown`.
+
+### Documentation
+
+- The site is built with Zensical, the successor of Material for MkDocs, which reaches
+  end of life on 2027-05-05. Same `mkdocs.yml`, same look.
 
 ## [0.1.1] - 2026-12-14
 
@@ -146,6 +149,7 @@ The first public release.
 - Benchmarks against `limits` (`benchmarks/bench.py`, results in `docs/benchmarks.md`).
 - A runnable FastAPI example app (`examples/fastapi_app.py`).
 
-[Unreleased]: https://github.com/VictorNagibator/throttlr/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/VictorNagibator/throttlr/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/VictorNagibator/throttlr/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/VictorNagibator/throttlr/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/VictorNagibator/throttlr/releases/tag/v0.1.0
