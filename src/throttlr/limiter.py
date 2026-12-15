@@ -225,6 +225,77 @@ class Limiter:
             raise RateLimitExceeded(result)
         return result
 
+    async def peek(self, key: str, *rates: RateSpec, cost: int = 1) -> RateLimitResult:
+        """Look at a limit without consuming anything.
+
+        Use it to show a client its quota (a ``/quota`` endpoint, a usage
+        page) or to skip work that would be denied anyway. Nothing is stored,
+        and the hooks and the deny-cache are not involved.
+
+        Args:
+            key: Who is being limited.
+            *rates: One or more rate specifications (see :data:`RateSpec`).
+            cost: The cost of the request to judge. Defaults to 1.
+
+        Returns:
+            ``allowed`` and ``retry_after`` tell whether :meth:`hit` with this
+            ``cost`` would be admitted right now, and if not, when it would.
+            ``remaining`` and ``reset_after`` describe the quota as it is,
+            *before* any charge: a fresh ``"10/minute"`` limit reports
+            ``remaining=10``, where a ``hit`` would report 9. Of several
+            rates, the binding one is reported, as for :meth:`hit`.
+
+            The answer is only a snapshot: concurrent requests may change the
+            quota right after it, so a ``hit`` is still needed to consume it.
+            If the backend fails, ``on_backend_error`` applies as for
+            :meth:`hit`.
+
+        Raises:
+            BackendError: As for :meth:`hit`.
+            TypeError: For the same invalid arguments as :meth:`hit`.
+            ValueError: For the same invalid arguments as :meth:`hit`.
+        """
+        checks = self._checks(key, rates, cost)
+        try:
+            outcome = await self._breaker.call(
+                lambda: self._backend.peek(self._algorithm, checks, cost)
+            )
+        except BackendError as exc:
+            if self._on_backend_error == "raise":
+                raise
+            return self._degraded(key, checks, exc)
+        return self._combine(outcome.results)
+
+    async def reset(self, key: str, *rates: RateSpec) -> None:
+        """Forget what ``key`` has consumed of the given rates: they start over.
+
+        Use it after a successful login (to clear failed attempts), when an
+        operator lifts a block, or when a customer's plan changes. Only the
+        state of these rates, with this limiter's algorithm and prefix, is
+        deleted; the deny-cache forgets them too. To drop everything, use the
+        backend's ``clear()``.
+
+        Args:
+            key: Who is being limited.
+            *rates: The rates to reset, the same specifications given to
+                :meth:`hit`.
+
+        Raises:
+            BackendError: If the backend fails, whatever ``on_backend_error``
+                says: a reset that silently did nothing would be worse.
+                :class:`~throttlr.CircuitOpenError` while the circuit
+                breaker is open.
+            TypeError: For the same invalid arguments as :meth:`hit`.
+            ValueError: For the same invalid arguments as :meth:`hit`.
+        """
+        checks = self._checks(key, rates, 1)
+        if self._deny_cache is not None:
+            # Before the backend call: if that fails, a stale denial would
+            # otherwise outlive the state it was copied from.
+            self._deny_cache.forget(checks)
+        keys = [check.key for check in checks]
+        await self._breaker.call(lambda: self._backend.reset(keys))
+
     def reserve(self, key: str, *rates: RateSpec, cost: int) -> PendingReservation:
         """Charge an estimated cost now and correct it once the real cost is known.
 

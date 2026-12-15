@@ -56,6 +56,15 @@ async def test_reservations(backend: RedisBackend) -> None:
     assert quota.remaining == 900
 
 
+async def test_peek_and_reset_on_every_node(backend: RedisBackend) -> None:
+    limiter = Limiter(backend)
+    for key in KEYS:
+        await limiter.hit(key, COMPOUND, cost=3)
+        assert not (await limiter.peek(key, COMPOUND)).allowed
+        await limiter.reset(key, COMPOUND)
+        assert (await limiter.peek(key, COMPOUND)).remaining == 3
+
+
 async def test_matches_the_memory_backend(cluster_client: RedisCluster) -> None:
     # A short parity run through the cluster client, on one clock.
     clock = ManualClock(start=1_000_000)

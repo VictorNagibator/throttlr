@@ -18,6 +18,10 @@ See the [guide](../guide/fastapi.md) for complete examples.
     options:
       heading_level: 3
 
+::: throttlr.integrations.starlette.by_network
+    options:
+      heading_level: 3
+
 ::: throttlr.integrations.starlette.by_header
     options:
       heading_level: 3

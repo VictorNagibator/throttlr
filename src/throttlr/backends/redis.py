@@ -56,6 +56,9 @@ _REDIS_ERRORS = (RedisError, RedisClusterException)
 # Values returned per check by _main.lua.
 _FIELDS_PER_CHECK = 4
 
+# Modes of _main.lua.
+_MODE_HIT, _MODE_ADJUST, _MODE_PEEK = 0.0, 1.0, 2.0
+
 # Numbers cross the wire as packed little-endian doubles, both ways: exact,
 # and much cheaper than formatting and parsing text with 17 significant
 # digits, inside Redis and here. NaN stands for "absent".
@@ -179,7 +182,21 @@ class RedisBackend:
             ValueError: If the algorithm has no Redis implementation.
             BackendError: If Redis is unreachable or returns an error.
         """
-        return await self._run(algorithm, checks, cost, charged_at=_ABSENT)
+        return await self._run(algorithm, checks, cost, _MODE_HIT)
+
+    async def peek(
+        self,
+        algorithm: Algorithm,
+        checks: Sequence[Check],
+        cost: int,
+    ) -> Outcome:
+        """Evaluate all checks in a single script call, writing nothing.
+
+        Raises:
+            ValueError: If the algorithm has no Redis implementation.
+            BackendError: If Redis is unreachable or returns an error.
+        """
+        return await self._run(algorithm, checks, cost, _MODE_PEEK)
 
     async def adjust(
         self,
@@ -194,7 +211,23 @@ class RedisBackend:
             ValueError: If the algorithm has no Redis implementation.
             BackendError: If Redis is unreachable or returns an error.
         """
-        return await self._run(algorithm, checks, delta, charged_at=charged_at)
+        return await self._run(algorithm, checks, delta, _MODE_ADJUST, charged_at)
+
+    async def reset(self, keys: Sequence[str]) -> None:
+        """Delete the given keys with one ``UNLINK``.
+
+        The limiter passes the keys of one call, which share a hash tag, so
+        this works on Redis Cluster too.
+
+        Raises:
+            BackendError: If Redis is unreachable or returns an error.
+        """
+        if not keys:
+            return
+        try:
+            await self._client.unlink(*keys)
+        except _REDIS_ERRORS as exc:
+            raise BackendError(f"failed to reset Redis keys: {exc}") from exc
 
     async def clear(self) -> None:
         """Delete every key matching ``clear_pattern``.
@@ -235,13 +268,18 @@ class RedisBackend:
     # Internals
     # ------------------------------------------------------------------
     async def _run(
-        self, algorithm: Algorithm, checks: Sequence[Check], amount: int, charged_at: float
+        self,
+        algorithm: Algorithm,
+        checks: Sequence[Check],
+        amount: int,
+        mode: float,
+        charged_at: float = _ABSENT,
     ) -> Outcome:
-        """Call the algorithm's script; a NaN ``charged_at`` means a hit, not an adjustment."""
+        """Call the algorithm's script in ``mode`` (hit, adjust or peek)."""
         script = self._script(algorithm)
         keys = [check.key for check in checks]
         now = _ABSENT if self._clock is None else self._clock.now()
-        numbers = [float(amount), now, charged_at]
+        numbers = [float(amount), now, mode, charged_at]
         for check in checks:
             numbers += [check.rate.limit, check.rate.period]
         args = struct.pack(f"<{len(numbers)}d", *numbers)

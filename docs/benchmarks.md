@@ -5,7 +5,8 @@ library behind slowapi, on the same machine, the same Redis and the same
 client library (redis-py). The script is
 [`benchmarks/bench.py`](https://github.com/VictorNagibator/throttlr/blob/main/benchmarks/bench.py); the
 [Benchmarks workflow](https://github.com/VictorNagibator/throttlr/blob/main/.github/workflows/benchmarks.yml) runs it on a GitHub
-runner against Redis 8.
+runner against Redis 8, on demand: from the Actions tab, or on a pull request
+with the `benchmark` label.
 
 Numbers below: Python 3.13.18 on Linux x86_64, 4 CPUs; throttlr 0.0.1, limits 5.8.0, redis 8.2.0. Shared runners are noisy, and absolute numbers vary from
 one runner to the next: compare rows within a table, treat differences under

@@ -10,6 +10,27 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 - The site is built with Zensical, the successor of Material for MkDocs, which reaches
   end of life on 2027-05-05. Same `mkdocs.yml`, same look.
+### Added
+
+- `Limiter.peek()` reports a limit without consuming it: whether a request of a given
+  cost would pass, and the quota left right now. For `/quota` endpoints and usage pages.
+- `Limiter.reset()` forgets what a key has consumed of the given rates (after a
+  successful login, when an operator lifts a block). The deny-cache forgets them too.
+- `Backend.peek()` and `Backend.reset()`, implemented by `MemoryBackend` and
+  `RedisBackend`, and `throttlr.backends.base.peek_result()` for custom backends.
+  **Custom backends must implement both methods** to satisfy the protocol.
+- `by_network(ipv4_prefix=32, ipv6_prefix=64)` key function in the Starlette and FastAPI
+  integrations, to key clients by the network their address belongs to.
+
+### Fixed
+
+- `by_ip` keys IPv6 clients by their `/64` network instead of the full address. One
+  subscriber usually holds a whole `/64`, so it could switch addresses to get a fresh
+  quota on every request. IPv4-mapped IPv6 addresses now count as the IPv4 address they
+  carry. Stored state of IPv6 clients is keyed differently after the upgrade, so their
+  counters start over once.
+- `by_ip` logs a warning, once, when the server reports no client address: all such
+  requests share the limit of the key `ip:unknown`.
 
 ## [0.1.1] - 2026-12-14
 
