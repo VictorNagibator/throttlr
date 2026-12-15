@@ -1,0 +1,190 @@
+import asyncio
+from collections.abc import Iterator
+
+import django
+import pytest
+from django.conf import settings
+
+if not settings.configured:
+    settings.configure(
+        DEBUG=False,
+        SECRET_KEY="test",
+        ALLOWED_HOSTS=["*"],
+        ROOT_URLCONF=__name__,
+        MIDDLEWARE=[],
+        INSTALLED_APPS=[],
+    )
+    django.setup()
+
+from django.core.exceptions import ImproperlyConfigured
+from django.http import HttpRequest, HttpResponse, JsonResponse
+from django.test import Client, RequestFactory, override_settings
+from django.urls import path
+
+from throttlr import Limiter, ManualClock, MemoryBackend, RateLimitResult, SyncLimiter
+from throttlr.integrations.django import (
+    RateLimitMiddleware,
+    by_header,
+    by_ip,
+    by_network,
+    rate_limit,
+)
+
+CLOCK = ManualClock()
+LIMITER = SyncLimiter(Limiter(MemoryBackend(clock=CLOCK)))
+MIDDLEWARE = ["throttlr.integrations.django.RateLimitMiddleware"]
+
+
+@rate_limit(LIMITER, "1/minute")
+def limited(request: HttpRequest, pk: int = 0) -> HttpResponse:
+    return HttpResponse(str(pk))
+
+
+@rate_limit(LIMITER, "5/minute", headers="legacy")
+def quota(request: HttpRequest) -> JsonResponse:
+    result: RateLimitResult = request.rate_limit  # type: ignore[attr-defined]
+    return JsonResponse({"remaining": result.remaining})
+
+
+@rate_limit(LIMITER, "1/minute")
+async def limited_async(request: HttpRequest) -> HttpResponse:
+    return HttpResponse("async")
+
+
+def plain(request: HttpRequest) -> HttpResponse:
+    return HttpResponse("plain")
+
+
+urlpatterns = [
+    path("items/<int:pk>/", limited),
+    path("quota/", quota),
+    path("async/", limited_async),
+    path("plain/", plain),
+    path("health/", plain),
+]
+
+
+@pytest.fixture(autouse=True)
+def fresh_state() -> Iterator[None]:
+    yield
+    asyncio.run(LIMITER.limiter.backend.clear())
+    CLOCK.advance(3600)
+
+
+def client(ip: str = "10.0.0.1") -> Client:
+    return Client(REMOTE_ADDR=ip)
+
+
+class TestDecorator:
+    def test_denies_with_429_and_headers(self) -> None:
+        c = client()
+        ok = c.get("/items/1/")
+        assert ok.status_code == 200
+        assert ok.headers["RateLimit"] == '"1/m";r=0;t=60'
+        denied = c.get("/items/1/")
+        assert denied.status_code == 429
+        assert denied.json() == {"detail": "Too Many Requests"}
+        assert denied.headers["Retry-After"] == "60"
+        CLOCK.advance(60)
+        assert c.get("/items/1/").status_code == 200
+
+    def test_the_route_pattern_is_shared_and_clients_are_separate(self) -> None:
+        assert client("1.1.1.1").get("/items/1/").status_code == 200
+        assert client("1.1.1.1").get("/items/2/").status_code == 429
+        assert client("2.2.2.2").get("/items/2/").status_code == 200
+
+    def test_the_view_sees_the_decision(self) -> None:
+        response = client().get("/quota/")
+        assert response.json() == {"remaining": 4}
+        assert response.headers["X-RateLimit-Remaining"] == "4"
+
+    def test_async_views(self) -> None:
+        c = client()
+        assert c.get("/async/").content == b"async"
+        assert c.get("/async/").status_code == 429
+
+    def test_shared_counter_without_per_route(self) -> None:
+        @rate_limit(LIMITER, "1/minute", per_route=False)
+        def a(request: HttpRequest) -> HttpResponse:
+            return HttpResponse("a")
+
+        factory = RequestFactory()
+        assert a(factory.get("/a")).status_code == 200
+        assert a(factory.post("/b")).status_code == 429
+
+    def test_shadow_mode_never_blocks(self) -> None:
+        shadow = SyncLimiter(Limiter(MemoryBackend(clock=CLOCK), shadow=True))
+
+        @rate_limit(shadow, "1/minute", cost=lambda request: 1)
+        def view(request: HttpRequest) -> HttpResponse:
+            return HttpResponse("ok")
+
+        for _ in range(3):
+            response = view(RequestFactory().get("/"))
+            assert response.status_code == 200
+            assert "RateLimit" not in response.headers
+
+    def test_configuration_errors(self) -> None:
+        with pytest.raises(TypeError, match="SyncLimiter"):
+            rate_limit(Limiter(), "1/minute")  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="could never pass"):
+            rate_limit(LIMITER, "1/minute", cost=2)
+
+
+class TestMiddleware:
+    def test_limits_every_request_except_exempt_ones(self) -> None:
+        config = {
+            "LIMITER": LIMITER,
+            "RATES": "2/minute",
+            "KEY": "throttlr.integrations.django.by_ip",
+            "EXEMPT": lambda request: request.path == "/health/",
+        }
+        with override_settings(MIDDLEWARE=MIDDLEWARE, THROTTLR=config):
+            c = client()
+            assert c.get("/plain/").headers["RateLimit"] == '"2/m";r=1;t=30'
+            assert c.get("/missing/").status_code == 404  # still counted
+            assert c.get("/plain/").status_code == 429
+            health = c.get("/health/")
+            assert health.status_code == 200
+            assert "RateLimit" not in health.headers
+
+    def test_the_view_limit_keeps_its_headers(self) -> None:
+        config = {"LIMITER": LIMITER, "RATES": "100/minute"}
+        with override_settings(MIDDLEWARE=MIDDLEWARE, THROTTLR=config):
+            response = client().get("/quota/")
+        assert response.headers["X-RateLimit-Remaining"] == "4"
+        assert response.headers["RateLimit"] == '"100/m";r=99;t=1'
+
+    @pytest.mark.parametrize(
+        ("config", "message"),
+        [
+            ({}, "LIMITER"),
+            ({"LIMITER": LIMITER}, "RATES"),
+            ({"LIMITER": Limiter(), "RATES": "1/s"}, "SyncLimiter"),
+            ({"LIMITER": LIMITER, "RATES": "1/s", "COST": 2}, "could never pass"),
+        ],
+    )
+    def test_configuration_errors(self, config: dict[str, object], message: str) -> None:
+        with (
+            override_settings(THROTTLR=config),
+            pytest.raises(ImproperlyConfigured, match=message),
+        ):
+            RateLimitMiddleware(plain)
+
+
+class TestKeys:
+    def test_by_ip(self) -> None:
+        factory = RequestFactory()
+        assert by_ip(factory.get("/", REMOTE_ADDR="203.0.113.7")) == "ip:203.0.113.7"
+        assert by_ip(factory.get("/", REMOTE_ADDR="2001:db8::1")) == "ip:2001:db8::/64"
+
+    def test_by_network(self) -> None:
+        request = RequestFactory().get("/", REMOTE_ADDR="203.0.113.7")
+        assert by_network(ipv4_prefix=24)(request) == "ip:203.0.113.0/24"
+
+    def test_by_header_hashes_and_falls_back(self) -> None:
+        key = by_header("X-API-Key")
+        hashed = key(RequestFactory().get("/", HTTP_X_API_KEY="secret"))
+        assert hashed.startswith("x-api-key:")
+        assert "secret" not in hashed
+        assert key(RequestFactory().get("/", REMOTE_ADDR="1.2.3.4")) == "ip:1.2.3.4"

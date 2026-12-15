@@ -1,6 +1,7 @@
 # HTTP integrations
 
-See the [guide](../guide/fastapi.md) for complete examples.
+See the guides for [FastAPI and Starlette](../guide/fastapi.md) and
+[Flask and Django](../guide/flask-django.md) for complete examples.
 
 ## FastAPI
 
@@ -23,6 +24,50 @@ See the [guide](../guide/fastapi.md) for complete examples.
       heading_level: 3
 
 ::: throttlr.integrations.starlette.by_header
+    options:
+      heading_level: 3
+
+## Flask
+
+::: throttlr.integrations.flask.RateLimit
+    options:
+      heading_level: 3
+
+::: throttlr.integrations.flask.RateLimitExtension
+    options:
+      heading_level: 3
+
+::: throttlr.integrations.flask.by_ip
+    options:
+      heading_level: 3
+
+::: throttlr.integrations.flask.by_network
+    options:
+      heading_level: 3
+
+::: throttlr.integrations.flask.by_header
+    options:
+      heading_level: 3
+
+## Django
+
+::: throttlr.integrations.django.rate_limit
+    options:
+      heading_level: 3
+
+::: throttlr.integrations.django.RateLimitMiddleware
+    options:
+      heading_level: 3
+
+::: throttlr.integrations.django.by_ip
+    options:
+      heading_level: 3
+
+::: throttlr.integrations.django.by_network
+    options:
+      heading_level: 3
+
+::: throttlr.integrations.django.by_header
     options:
       heading_level: 3
 

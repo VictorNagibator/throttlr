@@ -10,11 +10,16 @@ license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Viktor Donskoi" }]
 requires-python = ">=3.10"
-keywords = ["rate-limit", "rate-limiting", "throttling", "redis", "fastapi", "asyncio", "gcra", "llm"]
+keywords = [
+    "rate-limit", "rate-limiting", "throttling", "redis", "fastapi", "flask", "django",
+    "asyncio", "gcra", "llm",
+]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Framework :: AsyncIO",
+    "Framework :: Django",
     "Framework :: FastAPI",
+    "Framework :: Flask",
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
@@ -40,6 +45,8 @@ fastapi = ["starlette>=0.40"]
 starlette = ["starlette>=0.40"]
 prometheus = ["prometheus-client>=0.20"]
 opentelemetry = ["opentelemetry-api>=1.25"]
+flask = ["flask>=3.0"]
+django = ["django>=4.2"]
 
 [project.urls]
 Homepage = "https://github.com/VictorNagibator/throttlr"
@@ -68,6 +75,7 @@ lint = [
     "ruff>=0.8",
     "mypy>=1.13",
     "pre-commit>=4.0",
+    "django-stubs>=5.0",
 ]
 test = [
     "pytest>=8.3",
@@ -81,6 +89,8 @@ test = [
     "prometheus-client>=0.20",
     "opentelemetry-api>=1.25",
     "opentelemetry-sdk>=1.25",
+    "flask>=3.0",
+    "django>=4.2",
 ]
 
 # =============================================================================

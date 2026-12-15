@@ -500,3 +500,35 @@ random traffic.
   would leave a client blocked that an operator meant to unblock. The
   deny-cache forgets the rates before the backend call.
 * `Backend` gains `peek` and `reset`, which custom backends must implement.
+
+## D23. The sync API drives the async limiter
+
+**Decision.** `SyncLimiter` wraps an ordinary `Limiter` and runs its coroutines
+to completion. With the exact `MemoryBackend` class, it drives each coroutine
+inline with a single `send(None)`, in the calling thread. With any other
+backend, it submits the coroutines to an event loop of its own, which runs in
+a daemon thread started on first use. The Flask and Django integrations take
+a `SyncLimiter`.
+
+**Why.** A second, synchronous implementation of the limiter, the breaker, the
+reservations and the Redis backend would double the code that holds the
+guarantees, and the parity tests would have to cover both. The limiter awaits
+nothing but its backend, and the memory backend awaits nothing at all, so the
+inline path needs no loop and adds no measurable cost. Over the network, a
+thread switch costs little next to a Redis round trip. One loop per sync
+limiter also means one connection pool for all the threads of a WSGI server.
+
+**Consequences.**
+
+* An asyncio Redis client is bound to the loop it first ran on, so a sync
+  limiter needs a backend of its own.
+* Subclasses of `MemoryBackend` go through the loop, since they may really
+  await something. If an inline coroutine ever suspends, it is closed and
+  `RuntimeError` is raised instead of hanging.
+* A hook that calls back into the same sync limiter would wait for its own
+  thread. That call raises `RuntimeError`.
+* After a fork, a new loop starts on the first call (the PID is checked), but
+  connections opened before the fork belong to the parent.
+* Django async views call the sync limiter through `sync_to_async`, so the
+  loop is not blocked. Flask runs async views in a loop of its own for each
+  request, so blocking there is harmless.

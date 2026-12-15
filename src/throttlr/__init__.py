@@ -29,6 +29,7 @@ from throttlr.limiter import FailurePolicy, Limiter, RateSpec
 from throttlr.rate import Rate
 from throttlr.reservation import Reservation
 from throttlr.result import RateLimitResult
+from throttlr.sync import SyncLimiter, SyncReservation
 
 # Single source of truth for the package version; hatchling reads it at build time.
 __version__ = "0.1.1"
@@ -59,6 +60,8 @@ __all__ = [
     "Reservation",
     "SlidingLog",
     "SlidingWindow",
+    "SyncLimiter",
+    "SyncReservation",
     "ThrottlrError",
     "TokenBucket",
     "__version__",
