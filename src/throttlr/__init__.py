@@ -32,7 +32,7 @@ from throttlr.result import RateLimitResult
 from throttlr.sync import SyncLimiter, SyncReservation
 
 # Single source of truth for the package version; hatchling reads it at build time.
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 __all__ = [
     "GCRA",
