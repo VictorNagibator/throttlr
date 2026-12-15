@@ -32,11 +32,18 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from throttlr.headers import HeaderStyle, rate_limit_headers
-from throttlr.integrations.starlette import CostFunc, KeyFunc, _resolve, by_header, by_ip
+from throttlr.integrations.starlette import (
+    CostFunc,
+    KeyFunc,
+    _resolve,
+    by_header,
+    by_ip,
+    by_network,
+)
 from throttlr.limiter import Limiter, RateSpec, _normalize_rates, _validate_cost
 from throttlr.result import RateLimitResult
 
-__all__ = ["RateLimit", "by_header", "by_ip"]
+__all__ = ["RateLimit", "by_header", "by_ip", "by_network"]
 
 
 class RateLimit:

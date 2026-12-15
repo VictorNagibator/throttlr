@@ -28,10 +28,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from throttlr._ip import ip_key, validate_prefixes
 from throttlr.headers import HeaderStyle, rate_limit_headers
 from throttlr.limiter import Limiter, RateSpec, _normalize_rates, _validate_cost
 
-__all__ = ["CostFunc", "KeyFunc", "RateLimitMiddleware", "by_header", "by_ip"]
+__all__ = ["CostFunc", "KeyFunc", "RateLimitMiddleware", "by_header", "by_ip", "by_network"]
 
 #: Derives the limiter key from a request; may be sync or async.
 KeyFunc: TypeAlias = Callable[[Request], "str | Awaitable[str]"]
@@ -45,7 +46,10 @@ T = TypeVar("T")
 # Key functions
 # ----------------------------------------------------------------------------
 def by_ip(request: Request) -> str:
-    """Key requests by the client's IP address.
+    """Key requests by the client's IP address; IPv6 clients by their ``/64``.
+
+    The same as ``by_network()`` with its defaults; see :func:`by_network` for
+    why IPv6 clients are keyed by network.
 
     Uses the address of the direct peer. Behind a reverse proxy or load
     balancer that is the proxy itself, so every client would share one limit.
@@ -53,9 +57,45 @@ def by_ip(request: Request) -> str:
     --proxy-headers --forwarded-allow-ips=...``) instead of reading
     ``X-Forwarded-For`` here: that header is trivially spoofable by clients
     when the proxy is not the only way in.
+
+    A request without a client address (an app served on a Unix socket
+    without trusted proxy headers) gets the key ``ip:unknown``, shared by all
+    such requests; a warning is logged once to the ``throttlr`` logger.
     """
-    host = request.client.host if request.client is not None else "unknown"
-    return f"ip:{host}"
+    return ip_key(request.client.host if request.client is not None else None)
+
+
+def by_network(*, ipv4_prefix: int = 32, ipv6_prefix: int = 64) -> KeyFunc:
+    """Key requests by the network the client's address belongs to.
+
+    One subscriber usually gets a whole IPv6 ``/64`` (or even a ``/56``) and
+    can use any address in it. Keyed by full address, such a client could
+    switch addresses to get a fresh quota on every request, so IPv6 clients
+    are keyed by their ``/64`` by default. IPv4-mapped IPv6 addresses count as
+    IPv4.
+
+    Args:
+        ipv4_prefix: Network bits that identify an IPv4 client. Defaults to
+            32, the full address; lower it to limit whole networks.
+        ipv6_prefix: Network bits that identify an IPv6 client. Defaults to
+            64; use 56 or 48 to be stricter, 128 to key by full address.
+
+    Raises:
+        ValueError: If a prefix is out of range for its address family.
+
+    Example:
+        .. code-block:: python
+
+            RateLimitMiddleware(app, limiter=limiter, rates="100/minute",
+                                key=by_network(ipv6_prefix=56))
+    """
+    validate_prefixes(ipv4_prefix, ipv6_prefix)
+
+    def key(request: Request) -> str:
+        host = request.client.host if request.client is not None else None
+        return ip_key(host, ipv4_prefix=ipv4_prefix, ipv6_prefix=ipv6_prefix)
+
+    return key
 
 
 def by_header(name: str, *, fallback: KeyFunc = by_ip) -> KeyFunc:
