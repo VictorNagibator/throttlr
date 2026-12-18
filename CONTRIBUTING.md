@@ -50,6 +50,10 @@ Types: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `build`, `ci`, `chore`
 Scopes in use: `core`, `memory`, `redis`, `fastapi`, `starlette`, `algorithms`.
 Breaking changes: add `!` after the type and a `BREAKING CHANGE:` footer.
 
+Keep commits small: one commit per change, together with its tests and docs. Do
+not bundle unrelated edits, and split a large change into a series of small
+commits, each of which passes the checks.
+
 Examples:
 
 ```
