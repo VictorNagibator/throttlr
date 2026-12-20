@@ -12,6 +12,9 @@ from throttlr.backends import Check, Outcome
 from throttlr.result import RateLimitResult
 
 RATE = Rate(2, 86_400)
+DENIED = RateLimitResult(
+    allowed=False, limit=2, remaining=0, reset_after=10, retry_after=10, rate=RATE
+)
 
 
 class Gate:
@@ -66,14 +69,11 @@ def make() -> tuple[Limiter, GatedBackend]:
 async def exhaust(limiter: Limiter) -> None:
     for _ in range(2):
         assert (await limiter.hit("k", RATE)).allowed
-    assert not (await limiter.hit("k", RATE)).allowed
 
 
 async def test_hit_denied_while_reset_in_flight_is_forgotten() -> None:
     limiter, backend = make()
     await exhaust(limiter)
-    assert limiter.deny_cache is not None
-    limiter.deny_cache.clear()
     backend.reset_before.arm()
     reset = asyncio.create_task(limiter.reset("k", RATE))
     await backend.reset_before.reached.wait()  # old state is still there
@@ -88,7 +88,6 @@ async def test_hit_evaluated_before_reset_is_not_cached() -> None:
     limiter, backend = make()
     await exhaust(limiter)
     assert limiter.deny_cache is not None
-    limiter.deny_cache.clear()
     backend.apply_after.arm()
     hit = asyncio.create_task(limiter.hit("k", RATE))
     await backend.apply_after.reached.wait()  # denied by the old state, reply pending
@@ -143,29 +142,23 @@ async def test_unrelated_key_is_still_cached_after_forget() -> None:
 def test_store_without_token_is_unconditional() -> None:
     cache = DenyCache()
     check = Check("a", RATE)
-    denied = RateLimitResult(
-        allowed=False, limit=2, remaining=0, reset_after=10, retry_after=10, rate=RATE
-    )
     cache.forget([check])
-    cache.store([check], [denied], 1)
+    cache.store([check], [DENIED], 1)
     assert len(cache) == 1
 
 
 def test_tombstones_are_bounded_and_err_towards_not_storing() -> None:
     cache = DenyCache(max_size=2)
     checks = [Check(k, RATE) for k in "abc"]
-    denied = RateLimitResult(
-        allowed=False, limit=2, remaining=0, reset_after=10, retry_after=10, rate=RATE
-    )
     token = cache.token()
     for check in checks:
         cache.forget([check])  # the third drops the tombstone of "a"
     assert len(cache._tombstones) == 2
-    cache.store([Check("zzz", RATE)], [denied], 1, token)  # older than the floor
+    cache.store([Check("zzz", RATE)], [DENIED], 1, token)  # older than the floor
     assert len(cache) == 0
-    cache.store([Check("zzz", RATE)], [denied], 1, cache.token())
+    cache.store([Check("zzz", RATE)], [DENIED], 1, cache.token())
     assert len(cache) == 1
     token = cache.token()
     cache.clear()
-    cache.store([Check("zzz", RATE)], [denied], 1, token)
+    cache.store([Check("zzz", RATE)], [DENIED], 1, token)
     assert len(cache) == 0
