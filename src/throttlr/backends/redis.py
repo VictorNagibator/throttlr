@@ -78,6 +78,9 @@ def _load_script_source(algorithm_name: str) -> str:
     return f"{algorithm_part}\n{driver}"
 
 
+_DEFAULT_TIMEOUT = 5.0  # seconds; what redis-py 8.2 uses
+
+
 class RedisBackend:
     """Distributed storage on Redis.
 
@@ -160,7 +163,18 @@ class RedisBackend:
             clock: See the class docstring. Tests only.
             **client_kwargs: Passed to ``Redis.from_url`` or
                 ``RedisCluster.from_url`` (timeouts, pool size, ...).
+                ``socket_timeout`` and ``socket_connect_timeout`` default to
+                5 seconds, because redis-py 5 to 7 has none and a server that
+                never answers would hang requests forever, so the failure
+                policy and the circuit breaker would never act. Set them in
+                the URL (``?socket_timeout=0.5``, which redis-py gives
+                precedence over keyword arguments) or as keywords; ``None``
+                disables a timeout.
         """
+        # redis-py applies URL query options over keyword arguments, so a
+        # default here never overrides an explicit value in the URL.
+        client_kwargs.setdefault("socket_timeout", _DEFAULT_TIMEOUT)
+        client_kwargs.setdefault("socket_connect_timeout", _DEFAULT_TIMEOUT)
         client: Redis | RedisCluster = (
             RedisCluster.from_url(url, **client_kwargs)
             if cluster

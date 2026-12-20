@@ -35,10 +35,14 @@ raises `RateLimitExceeded` and the integrations answer `429` with
 Each absorbed failure is logged at `WARNING` to the `throttlr.failure` logger,
 with the traceback.
 
-!!! tip "Set a socket timeout"
-    The policy only acts once redis-py gives up. Without a timeout, a request
-    to a server that stopped answering can hang for a long time. Pass
-    `socket_timeout` (and `socket_connect_timeout`) to `from_url`.
+!!! tip "Set a short socket timeout"
+    The policy only acts once redis-py gives up. `from_url` therefore sets
+    `socket_timeout` and `socket_connect_timeout` to 5 seconds unless you pass
+    them (as keywords or in the URL, e.g. `?socket_timeout=0.5`); `None`
+    disables a timeout. Five seconds is a long time to hold a request, so a
+    shorter value (a few hundred milliseconds) is still advisable. A client you
+    build yourself and pass to `RedisBackend(...)` is used as is: set the
+    timeouts on it.
 
 ## The circuit breaker
 
