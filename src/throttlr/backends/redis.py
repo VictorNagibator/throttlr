@@ -26,6 +26,7 @@ from collections.abc import Sequence
 from importlib.resources import files
 from types import TracebackType
 from typing import Any, NamedTuple
+from urllib.parse import parse_qs, urlsplit
 
 from redis.asyncio import Redis, RedisCluster
 from redis.client import NEVER_DECODE
@@ -168,13 +169,19 @@ class RedisBackend:
                 never answers would hang requests forever, so the failure
                 policy and the circuit breaker would never act. Set them in
                 the URL (``?socket_timeout=0.5``, which redis-py gives
-                precedence over keyword arguments) or as keywords; ``None``
-                disables a timeout.
+                precedence over keyword arguments) or as keywords. With only
+                ``socket_timeout`` set, redis-py chooses the connect timeout:
+                the same value before version 8, its own 5 seconds since.
+                ``None`` for both disables them.
         """
         # redis-py applies URL query options over keyword arguments, so a
         # default here never overrides an explicit value in the URL.
         client_kwargs.setdefault("socket_timeout", _DEFAULT_TIMEOUT)
-        client_kwargs.setdefault("socket_connect_timeout", _DEFAULT_TIMEOUT)
+        in_url = "socket_timeout" in parse_qs(urlsplit(url).query)
+        if not in_url and client_kwargs["socket_timeout"] in (None, _DEFAULT_TIMEOUT):
+            # Not with a socket_timeout of the caller's: redis-py 5 to 7 uses
+            # it for connecting too, and 5 s here would silently replace it.
+            client_kwargs.setdefault("socket_connect_timeout", _DEFAULT_TIMEOUT)
         client: Redis | RedisCluster = (
             RedisCluster.from_url(url, **client_kwargs)
             if cluster

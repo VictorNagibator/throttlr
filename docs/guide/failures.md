@@ -38,11 +38,12 @@ with the traceback.
 !!! tip "Set a short socket timeout"
     The policy only acts once redis-py gives up. `from_url` therefore sets
     `socket_timeout` and `socket_connect_timeout` to 5 seconds unless you pass
-    them (as keywords or in the URL, e.g. `?socket_timeout=0.5`); `None`
-    disables a timeout. Five seconds is a long time to hold a request, so a
-    shorter value (a few hundred milliseconds) is still advisable. A client you
-    build yourself and pass to `RedisBackend(...)` is used as is: set the
-    timeouts on it.
+    them (as keywords or in the URL, e.g. `?socket_timeout=0.5`); `None` for
+    both disables them. If you set only `socket_timeout`, redis-py chooses the
+    connect timeout: the same value before version 8, 5 seconds since. Five
+    seconds is a long time to hold a request, so shorter values (a few hundred
+    milliseconds) for both are still advisable. A client you build yourself and
+    pass to `RedisBackend(...)` is used as is: set the timeouts on it.
 
 ## The circuit breaker
 
