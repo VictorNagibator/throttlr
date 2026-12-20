@@ -21,8 +21,8 @@ def limiter(clock: ManualClock) -> Limiter:
     return Limiter(MemoryBackend(clock=clock))
 
 
-def client_for(app: FastAPI, ip: str = "10.0.0.1") -> httpx.AsyncClient:
-    transport = httpx.ASGITransport(app=app, client=(ip, 12345))
+def client_for(app: FastAPI, ip: str = "10.0.0.1", **kwargs: Any) -> httpx.AsyncClient:
+    transport = httpx.ASGITransport(app=app, client=(ip, 12345), **kwargs)
     return httpx.AsyncClient(transport=transport, base_url="http://test")
 
 
@@ -113,8 +113,7 @@ def _router(limit: RateLimit, **kwargs: Any) -> APIRouter:
 
 
 async def _statuses(app: FastAPI, paths: list[str], **kwargs: Any) -> list[int]:
-    transport = httpx.ASGITransport(app=app, client=("10.0.0.1", 1), **kwargs)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with client_for(app, **kwargs) as client:
         return [(await client.get(p)).status_code for p in paths]
 
 
