@@ -57,6 +57,29 @@ jobs:
           name: coverage
           path: coverage.xml
 
+  lowest-versions:
+    name: Tests (lowest dependency versions)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          python-version: "3.10"
+      - run: uv sync --locked --no-default-groups --group test
+      # uv.lock holds recent versions, so a minimum declared too low in
+      # pyproject.toml would go unnoticed. The test tools stay locked. FastAPI
+      # and the OpenTelemetry SDK are not in any extra, so they are named here.
+      - name: Downgrade the runtime dependencies to their declared minimum
+        run: |
+          printf 'fastapi>=0.115.2\nopentelemetry-sdk>=1.30\n' |
+            uv pip compile --resolution lowest-direct --all-extras pyproject.toml - -o lowest.txt
+          uv pip install -r lowest.txt
+      - name: pytest
+        run: uv run --no-sync pytest
+        env:
+          THROTTLR_REQUIRE_REDIS: "1"
+
   redis-compat:
     name: Redis compatibility (${{ matrix.image }})
     runs-on: ubuntu-latest
