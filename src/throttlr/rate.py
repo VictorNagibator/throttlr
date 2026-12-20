@@ -206,9 +206,6 @@ class Rate:
                 n = round(count)
                 return f"{self.limit}/{name}" if n == 1 else f"{self.limit}/{n}{name}"
         # Not a whole number of any unit (e.g. 1.5 ms): fall back to seconds.
-        # repr() may use an exponent ("1e-05"), which parse() rejects; spell
-        # it out. Periods whose repr has no exponent render exactly as before.
-        text = repr(self.period)
-        if "e" in text:
-            text = format(Decimal(text), "f")
-        return f"{self.limit}/{text}s"
+        # repr() may use an exponent ("1e-05"), which parse() rejects; Decimal
+        # spells it out and leaves any other repr as it is.
+        return f"{self.limit}/{Decimal(repr(self.period)):f}s"
