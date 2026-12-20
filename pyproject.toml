@@ -39,12 +39,12 @@ dependencies = []
 
 [project.optional-dependencies]
 redis = [
-    "redis>=5.0",
+    "redis>=5.0.1",
 ]
 fastapi = ["starlette>=0.40"]
 starlette = ["starlette>=0.40"]
 prometheus = ["prometheus-client>=0.20"]
-opentelemetry = ["opentelemetry-api>=1.25"]
+opentelemetry = ["opentelemetry-api>=1.30"]
 flask = ["flask>=3.0"]
 django = ["django>=4.2"]
 
@@ -84,13 +84,13 @@ test = [
     "pytest-asyncio>=0.24",
     "pytest-cov>=6.0",
     "hypothesis>=6.120",
-    "redis>=5.0",
+    "redis>=5.0.1",
     "testcontainers[redis]>=4.8",
-    "fastapi>=0.115",
+    "fastapi>=0.115.2",
     "httpx>=0.28",
     "prometheus-client>=0.20",
-    "opentelemetry-api>=1.25",
-    "opentelemetry-sdk>=1.25",
+    "opentelemetry-api>=1.30",
+    "opentelemetry-sdk>=1.30",
     "flask>=3.0",
     "django>=4.2",
 ]
