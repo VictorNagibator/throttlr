@@ -119,6 +119,12 @@ method and the path **template**: `GET /users/{id}`, so all users share one
 route limit rather than one per URL. Pass `per_route=False` to share one
 counter between every route that uses the same rates.
 
+The template includes the prefix given to `include_router`, at any nesting
+depth, so `/users/{id}` and `/orders/{id}` never share a counter. Routes of a
+mounted application (`app.mount(...)`) are told apart by the name of their
+handler: the same handler mounted at two paths has one counter. A deployment
+`root_path` (a proxy prefix) is not part of the key.
+
 ## Cost from the request
 
 `cost` is a number or a function of the request, sync or async. For example,

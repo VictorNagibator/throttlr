@@ -1,13 +1,14 @@
 from collections.abc import AsyncIterator
+from typing import Any
 
 import httpx
 import pytest
-from fastapi import Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import PlainTextResponse
 from starlette.responses import Response
 
 from throttlr import Limiter, ManualClock, MemoryBackend, RateLimitResult, RateParseError
-from throttlr.integrations.fastapi import RateLimit, by_header, by_ip
+from throttlr.integrations.fastapi import RateLimit, _route_id, by_header, by_ip
 
 
 @pytest.fixture
@@ -99,6 +100,106 @@ async def test_per_route_counters_use_the_path_template(limiter: Limiter) -> Non
         assert (await client.get("/users/2")).status_code == 429
         # Different route: its own counter.
         assert (await client.get("/other")).status_code == 200
+
+
+def _router(limit: RateLimit, **kwargs: Any) -> APIRouter:
+    router = APIRouter(**kwargs)
+
+    @router.get("/{item}", dependencies=[Depends(limit)])
+    async def item(item: str) -> str:
+        return item
+
+    return router
+
+
+async def _statuses(app: FastAPI, paths: list[str], **kwargs: Any) -> list[int]:
+    transport = httpx.ASGITransport(app=app, client=("10.0.0.1", 1), **kwargs)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        return [(await client.get(p)).status_code for p in paths]
+
+
+async def test_include_router_prefixes_do_not_share_a_counter(limiter: Limiter) -> None:
+    app = FastAPI()
+    limit = RateLimit(limiter, "1/minute")
+    app.include_router(_router(limit), prefix="/users")
+    app.include_router(_router(limit), prefix="/orders")
+    app.include_router(_router(limit, prefix="/own"))
+    paths = ["/users/1", "/orders/1", "/own/1", "/users/2", "/orders/2", "/own/2"]
+    assert await _statuses(app, paths) == [200, 200, 200, 429, 429, 429]
+
+
+async def test_nested_include_router_prefixes(limiter: Limiter) -> None:
+    app = FastAPI()
+    limit = RateLimit(limiter, "1/minute")
+    inner = _router(limit, prefix="/in")
+    middle = APIRouter(prefix="/mid")
+    middle.include_router(inner, prefix="/x")
+    middle.include_router(_router(limit), prefix="/y")
+    app.include_router(middle, prefix="/top")
+    app.include_router(_router(limit), prefix="/top")
+    paths = [
+        "/top/mid/x/in/1",
+        "/top/mid/y/1",
+        "/top/1",
+        "/top/mid/x/in/2",
+        "/top/mid/y/2",
+        "/top/2",
+    ]
+    assert await _statuses(app, paths) == [200, 200, 200, 429, 429, 429]
+
+
+async def test_mounted_apps_do_not_share_a_counter(limiter: Limiter) -> None:
+    app = FastAPI()
+    limit = RateLimit(limiter, "1/minute")
+    users, orders = FastAPI(), FastAPI()
+
+    @users.get("/{item}", dependencies=[Depends(limit)])
+    async def get_user(item: str) -> str:
+        return item
+
+    @orders.get("/{item}", dependencies=[Depends(limit)])
+    async def get_order(item: str) -> str:
+        return item
+
+    app.mount("/users", users)
+    app.mount("/orders", orders)
+    paths = ["/users/1", "/orders/1", "/users/2", "/orders/2"]
+    assert await _statuses(app, paths) == [200, 200, 429, 429]
+
+
+async def test_mount_parameters_do_not_give_a_fresh_counter(limiter: Limiter) -> None:
+    app = FastAPI()
+    sub = FastAPI()
+    sub.include_router(_router(RateLimit(limiter, "1/minute")), prefix="/s")
+    app.mount("/tenants/{tenant}", sub)
+    paths = ["/tenants/a/s/1", "/tenants/b/s/1", "/tenants/c/s/2"]
+    assert await _statuses(app, paths) == [200, 429, 429]
+
+
+async def test_route_id_is_a_template_without_the_deployment_root_path(limiter: Limiter) -> None:
+    ids: list[str] = []
+
+    def record(request: Request) -> None:
+        ids.append(_route_id(request))
+
+    router = APIRouter()
+
+    @router.get("/{item}", dependencies=[Depends(record)])
+    async def item(item: str) -> str:
+        return item
+
+    sub = FastAPI()
+    sub.include_router(router, prefix="/s")
+    app = FastAPI()
+    app.include_router(router, prefix="/users")
+    app.mount("/m", sub)
+    for root in ("", "/proxy"):
+        ids.clear()
+        # Servers put the root path in front of the path, as ASGI specifies.
+        paths = [root + p for p in ("/users/1", "/users/2", "/m/s/1")]
+        await _statuses(app, paths, root_path=root)
+        mounted = f"GET [{item.__module__}.{item.__qualname__}]/s/{{item}}"
+        assert ids == ["GET /users/{item}", "GET /users/{item}", mounted]
 
 
 async def test_shared_counter_when_not_per_route(limiter: Limiter) -> None:
