@@ -176,12 +176,12 @@ class RedisBackend:
         """
         # redis-py applies URL query options over keyword arguments, so a
         # default here never overrides an explicit value in the URL.
-        client_kwargs.setdefault("socket_timeout", _DEFAULT_TIMEOUT)
         in_url = "socket_timeout" in parse_qs(urlsplit(url).query)
-        if not in_url and client_kwargs["socket_timeout"] in (None, _DEFAULT_TIMEOUT):
+        if not in_url and client_kwargs.get("socket_timeout") is None:
             # Not with a socket_timeout of the caller's: redis-py 5 to 7 uses
             # it for connecting too, and 5 s here would silently replace it.
             client_kwargs.setdefault("socket_connect_timeout", _DEFAULT_TIMEOUT)
+        client_kwargs.setdefault("socket_timeout", _DEFAULT_TIMEOUT)
         client: Redis | RedisCluster = (
             RedisCluster.from_url(url, **client_kwargs)
             if cluster
