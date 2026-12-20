@@ -62,7 +62,7 @@ class DenyCache:
         >>> limiter = Limiter(deny_cache=DenyCache(max_size=50_000))
     """
 
-    __slots__ = ("_clock", "_entries", "_lock", "_max_size")
+    __slots__ = ("_clock", "_entries", "_epoch", "_floor", "_lock", "_max_size", "_tombstones")
 
     def __init__(self, *, max_size: int = 10_000, clock: Clock | None = None) -> None:
         if isinstance(max_size, bool) or not isinstance(max_size, int) or max_size < 1:
@@ -70,6 +70,14 @@ class DenyCache:
         self._max_size = max_size
         self._clock: Clock = clock if clock is not None else MonotonicClock()
         self._entries: dict[str, _Entry] = {}
+        # Invalidation epochs. Every forget bumps `_epoch` and leaves a
+        # tombstone (key -> epoch) so that `store` can refuse a denial the
+        # backend decided before the forget (see `token`). Tombstones are
+        # bounded like the entries; dropping one raises `_floor`, which
+        # refuses every older token: less precise, never wrong.
+        self._epoch = 0
+        self._floor = 0
+        self._tombstones: dict[str, int] = {}
         # Every operation is a few dictionary steps; the lock makes them safe
         # when one cache is shared between threads.
         self._lock = threading.Lock()
@@ -110,17 +118,43 @@ class DenyCache:
             rate=found.rate,
         )
 
-    def store(self, checks: Sequence[Check], results: Sequence[RateLimitResult], cost: int) -> None:
+    def token(self) -> int:
+        """Return a marker to take before asking the backend, to pass to :meth:`store`.
+
+        A denial is only a copy of the backend's state at the time it was
+        decided. If the entry is forgotten (a reset, a refund) while the
+        request is in flight, the reply describes state that no longer
+        exists, and storing it would block the client for its whole
+        ``retry_after``. :meth:`store` drops a denial whose token predates a
+        :meth:`forget` of any of its keys. Reading one integer, it costs
+        nothing on the hit path.
+        """
+        return self._epoch
+
+    def store(
+        self,
+        checks: Sequence[Check],
+        results: Sequence[RateLimitResult],
+        cost: int,
+        token: int | None = None,
+    ) -> None:
         """Remember every denied rate of a backend decision.
 
         Args:
             checks: The checks of the request.
             results: The backend's per-check results, in the order of ``checks``.
             cost: The cost of the request.
+            token: The value of :meth:`token` from before the backend call.
+                Rates forgotten since then are not stored. Without it, the
+                denial is stored unconditionally.
         """
         now = self._clock.now()
         with self._lock:
+            if token is not None and token < self._floor:
+                return
             for check, result in zip(checks, results, strict=True):
+                if token is not None and self._tombstones.get(check.key, 0) > token:
+                    continue
                 if result.allowed or result.retry_after <= 0:
                     continue
                 self._entries.pop(check.key, None)  # re-insert at the end: newest
@@ -137,13 +171,22 @@ class DenyCache:
     def forget(self, checks: Sequence[Check]) -> None:
         """Drop the entries of these checks, e.g. after a refund freed capacity."""
         with self._lock:
+            self._epoch += 1
             for check in checks:
                 self._entries.pop(check.key, None)
+                self._tombstones.pop(check.key, None)  # re-insert: newest
+                if len(self._tombstones) >= self._max_size:
+                    oldest = next(iter(self._tombstones))
+                    self._floor = max(self._floor, self._tombstones.pop(oldest))
+                self._tombstones[check.key] = self._epoch
 
     def clear(self) -> None:
         """Drop every entry."""
         with self._lock:
+            self._epoch += 1
+            self._floor = self._epoch
             self._entries.clear()
+            self._tombstones.clear()
 
     def __len__(self) -> int:
         return len(self._entries)
