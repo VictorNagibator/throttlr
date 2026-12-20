@@ -124,13 +124,11 @@ def _kwargs(client: Redis | RedisCluster, cluster: bool) -> dict[str, object]:
     ("url", "kwargs", "expected"),
     [
         ("redis://localhost:6379/0", {}, (5.0, 5.0)),
-        ("redis://localhost:6379/0", {"socket_timeout": 0.5}, (0.5, 5.0)),
         (
             "redis://localhost:6379/0",
             {"socket_timeout": 1.0, "socket_connect_timeout": 2.0},
             (1.0, 2.0),
         ),
-        ("redis://localhost:6379/0?socket_timeout=0.25", {}, (0.25, 5.0)),
         (
             "redis://localhost:6379/0?socket_timeout=0.25&socket_connect_timeout=0.75",
             {},
@@ -150,6 +148,33 @@ def test_from_url_timeouts(
     backend = RedisBackend.from_url(url, cluster=cluster, **kwargs)
     conn = _kwargs(backend._client, cluster)
     assert (conn["socket_timeout"], conn["socket_connect_timeout"]) == expected
+
+
+@pytest.mark.parametrize("cluster", [False, True])
+@pytest.mark.parametrize(
+    ("url", "kwargs"),
+    [
+        ("redis://localhost:6379/0", {"socket_timeout": 0.5}),
+        ("redis://localhost:6379/0?socket_timeout=0.5", {}),
+    ],
+)
+def test_from_url_lets_redis_py_derive_the_connect_timeout(
+    monkeypatch: pytest.MonkeyPatch, url: str, kwargs: dict[str, Any], cluster: bool
+) -> None:
+    # redis-py 5 to 7 connects with the caller's socket_timeout unless it is
+    # given a connect timeout: a default of 5 s would lengthen it.
+    client_class = RedisCluster if cluster else Redis
+    from_url = client_class.from_url
+    passed: dict[str, Any] = {}
+
+    def spy(url: str, **client_kwargs: Any) -> Redis | RedisCluster:
+        passed.update(client_kwargs)
+        return from_url(url, **client_kwargs)
+
+    monkeypatch.setattr(client_class, "from_url", spy)
+    backend = RedisBackend.from_url(url, cluster=cluster, **kwargs)
+    assert _kwargs(backend._client, cluster)["socket_timeout"] == 0.5
+    assert "socket_connect_timeout" not in passed
 
 
 def test_constructor_leaves_user_client_alone() -> None:

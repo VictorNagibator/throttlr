@@ -21,7 +21,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   `retry_after`. New `DenyCache.token()`, and `DenyCache.store()` takes an optional `token`.
 - `RedisBackend.from_url` sets `socket_timeout` and `socket_connect_timeout` to 5 seconds
   unless they are given. redis-py before version 8 has no timeout, so a server that never
-  answered hung requests and the failure policy never applied. Pass `None` for no timeout.
+  answered hung requests and the failure policy never applied. Pass `None` for both for
+  no timeout. With only `socket_timeout` given, redis-py chooses the connect timeout.
 - `Rate` rejects NaN and infinite periods, and `str(rate)` no longer uses an exponent
   (`1/1e-05s`), which `Rate.parse` did not accept.
 - A `cost` function that returns an int below 1 or above the smallest limit gets the

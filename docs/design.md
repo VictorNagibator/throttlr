@@ -136,8 +136,11 @@ backend and probes it periodically.
   by default, so a server that accepts the connection and never answers would
   hang the request forever. `RedisBackend.from_url` therefore defaults
   `socket_timeout` and `socket_connect_timeout` to 5 s (redis-py 8.2's own
-  default) unless given as keywords or in the URL; `None` still means no
-  timeout. A client passed to the constructor is left untouched.
+  default) unless given as keywords or in the URL; `None` for both still means
+  no timeout. When the caller sets only `socket_timeout`, the connect timeout
+  is left to redis-py: versions 5 to 7 reuse `socket_timeout` for it, which a
+  5 s default would silently lengthen. A client passed to the constructor is
+  left untouched.
 * The HTTP integrations send no quota headers for a degraded result (they
   would be invented) but keep `429` with `Retry-After` for a degraded denial.
 * Reservations: a fail-open reservation charged nothing, so its `commit()` is
