@@ -12,8 +12,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   route that used it answered `422`.
 - Per-route limits in FastAPI no longer share a counter between routers included with
   different prefixes (`include_router(router, prefix=...)` with FastAPI 0.137 or later)
-  or between different handlers of mounted applications. The counters of these routes
-  start over once after the upgrade.
+  or between different handlers of mounted applications. A route with an empty path
+  (`@router.get("")`) under a prefix with parameters no longer gets a new counter for
+  every URL, which let clients escape the limit with FastAPI 0.137 or later. The counters
+  of these routes start over once after the upgrade.
 - The deny-cache no longer keeps a stale denial when `Limiter.reset()` or a reservation's
   refund runs while another request is in flight; it could block a client for the whole
   `retry_after`. New `DenyCache.token()`, and `DenyCache.store()` takes an optional `token`.

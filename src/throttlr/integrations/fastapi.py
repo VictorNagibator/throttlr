@@ -157,7 +157,8 @@ def _route_id(request: Request) -> str:
     """
     scope = request.scope
     path = getattr(scope.get("route"), "path", None)
-    if not path:
+    # An empty path is a template too: `@router.get("")` under a router prefix.
+    if path is None:
         return f"{request.method} {request.url.path}"
     return f"{request.method} {_mounted_handler(scope)}{_include_prefix(scope)}{path}"
 
