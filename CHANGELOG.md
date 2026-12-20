@@ -6,6 +6,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-21
+
 ### Fixed
 
 - The FastAPI `RateLimit` dependency works with FastAPI before 0.123.7 again: every
@@ -177,7 +179,8 @@ The first public release.
 - Benchmarks against `limits` (`benchmarks/bench.py`, results in `docs/benchmarks.md`).
 - A runnable FastAPI example app (`examples/fastapi_app.py`).
 
-[Unreleased]: https://github.com/VictorNagibator/throttlr/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/VictorNagibator/throttlr/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/VictorNagibator/throttlr/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/VictorNagibator/throttlr/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/VictorNagibator/throttlr/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/VictorNagibator/throttlr/releases/tag/v0.1.0
