@@ -25,6 +25,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - A `cost` function that returns an int below 1 or above the smallest limit gets the
   client a `400` in the Starlette, FastAPI, Flask and Django integrations, not a `500`.
   Nothing is consumed, and shadow mode lets the request through.
+- `SyncLimiter.close()` no longer leaves other threads blocked forever on calls in flight:
+  they are cancelled and raise `RuntimeError`. New `timeout` argument (5 seconds by
+  default), so that a stuck backend cannot block `close()` either.
 
 ## [0.1.2] - 2026-12-15
 

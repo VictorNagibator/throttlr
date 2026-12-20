@@ -213,3 +213,156 @@ class TestExecution:
 
     def test_repr(self) -> None:
         assert repr(SyncLimiter()).startswith("SyncLimiter(Limiter(")
+
+
+class _BlockingBackend(MemoryBackend):
+    """An ``apply`` that waits on a threading.Event, set by the test."""
+
+    def __init__(
+        self, clock: ManualClock, *, ignore_cancel: bool = False, expected: int = 1
+    ) -> None:
+        super().__init__(clock=clock)
+        self.entered = threading.Event()
+        self.expected = expected
+        self.count = 0
+        self.release = threading.Event()
+        self.ignore_cancel = ignore_cancel
+
+    async def _nap(self) -> None:
+        try:
+            await asyncio.sleep(0.001)
+        except asyncio.CancelledError:
+            if not self.ignore_cancel:
+                raise
+
+    async def apply(self, algorithm: Algorithm, checks: Sequence[Check], cost: int) -> Outcome:
+        self.count += 1
+        if self.count >= self.expected:
+            self.entered.set()
+        while not self.release.is_set():
+            await self._nap()
+        return await super().apply(algorithm, checks, cost)
+
+
+def _call_in_thread(limiter: SyncLimiter, errors: list[BaseException]) -> threading.Thread:
+    def target() -> None:
+        try:
+            limiter.hit("k", "5/minute")
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    return thread
+
+
+def test_close_does_not_hang_calls_in_flight() -> None:
+    backend = _BlockingBackend(ManualClock(), expected=3)
+    limiter = SyncLimiter(Limiter(backend))
+    errors: list[BaseException] = []
+    threads = [_call_in_thread(limiter, errors) for _ in range(3)]
+    assert backend.entered.wait(5)
+    limiter.close()
+    for thread in threads:
+        thread.join(5)
+        assert not thread.is_alive()
+    assert len(errors) == 3
+    assert all(type(e) is RuntimeError and "closed" in str(e) for e in errors)
+    backend.release.set()
+
+
+def test_close_fails_calls_that_ignore_cancellation() -> None:
+    backend = _BlockingBackend(ManualClock(), ignore_cancel=True)
+    limiter = SyncLimiter(Limiter(backend))
+    errors: list[BaseException] = []
+    thread = _call_in_thread(limiter, errors)
+    assert backend.entered.wait(5)
+    limiter.close(timeout=0.05)
+    thread.join(5)
+    assert not thread.is_alive()
+    assert len(errors) == 1
+    assert type(errors[0]) is RuntimeError
+    backend.release.set()
+
+
+def test_close_does_not_wait_for_a_stuck_aclose() -> None:
+    class Stuck(AwaitingBackend):
+        async def aclose(self) -> None:
+            await asyncio.Event().wait()
+
+    limiter = SyncLimiter(Limiter(Stuck(ManualClock())))
+    limiter.hit("k", "5/minute")
+    done = threading.Thread(target=lambda: limiter.close(timeout=0.05), daemon=True)
+    done.start()
+    done.join(5)
+    assert not done.is_alive()
+
+
+def test_reuse_after_close_with_calls_in_flight() -> None:
+    backend = _BlockingBackend(ManualClock())
+    limiter = SyncLimiter(Limiter(backend))
+    errors: list[BaseException] = []
+    thread = _call_in_thread(limiter, errors)
+    assert backend.entered.wait(5)
+    limiter.close()
+    thread.join(5)
+    backend.release.set()
+    assert limiter.hit("other", "5/minute").allowed
+    limiter.close()
+
+
+def _hit_recording(limiter: SyncLimiter, bad: list[BaseException]) -> None:
+    try:
+        limiter.hit("k", "1000000/minute")
+    except RuntimeError as exc:
+        if "closed" not in str(exc):
+            bad.append(exc)
+    except BaseException as exc:
+        bad.append(exc)
+
+
+def test_close_racing_with_submission_never_hangs() -> None:
+    limiter = SyncLimiter(Limiter(AwaitingBackend(ManualClock())))
+    limiter.hit("warm", "1000/minute")
+    stop = threading.Event()
+    bad: list[BaseException] = []
+
+    def worker() -> None:
+        while not stop.is_set():
+            _hit_recording(limiter, bad)
+
+    workers = [threading.Thread(target=worker, daemon=True) for _ in range(4)]
+    for w in workers:
+        w.start()
+    for _ in range(20):
+        limiter.close()
+    stop.set()
+    for w in workers:
+        w.join(10)
+        assert not w.is_alive()
+    limiter.close()
+    assert bad == []
+
+
+def test_timeout_error_of_the_backend_is_not_replaced() -> None:
+    class TimingOut(MemoryBackend):
+        async def apply(self, algorithm: Algorithm, checks: Sequence[Check], cost: int) -> Outcome:
+            raise TimeoutError("from the backend")
+
+    with (
+        SyncLimiter(Limiter(TimingOut())) as limiter,
+        pytest.raises(TimeoutError, match="from the backend"),
+    ):
+        limiter.hit("u", "1/s")
+
+
+def test_close_stops_the_loop_when_the_backend_fails_to_close() -> None:
+    class BadClose(MemoryBackend):
+        async def aclose(self) -> None:
+            raise OSError("cannot close")
+
+    limiter = SyncLimiter(Limiter(BadClose()))
+    limiter.hit("u", "1/s")
+    with pytest.raises(OSError, match="cannot close"):
+        limiter.close()
+    assert not limiter._runner.running

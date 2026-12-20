@@ -29,6 +29,8 @@ limiter **its own** backend, and do not use that backend from async code too.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import contextlib
 import functools
 import inspect
 import os
@@ -194,16 +196,32 @@ class SyncLimiter:
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
-    def close(self) -> None:
+    def close(self, timeout: float = 5.0) -> None:
         """Close the backend, if it has an ``aclose()``, and stop the loop thread.
 
         Safe to call more than once. A closed limiter may be used again: it
         starts a new loop, but a closed backend stays closed.
+
+        No caller ever hangs because of ``close()``. Calls still in flight on
+        other threads are cancelled and raise ``RuntimeError("the SyncLimiter
+        was closed ...")``; let them finish first if you need their result.
+        ``close()`` itself waits at most about ``timeout`` seconds for the
+        backend's ``aclose()`` and for the cancelled calls to wind down, so a
+        stuck backend delays it by a bounded time.
+
+        Args:
+            timeout: Seconds to wait for each of those stages.
         """
         aclose = getattr(self._limiter.backend, "aclose", None)
-        if aclose is not None and (self._inline or self._runner.running):
-            self._run(aclose)
-        self._runner.stop()
+        try:
+            if aclose is not None and (self._inline or self._runner.running):
+                with contextlib.suppress(TimeoutError):  # stuck: stop the loop anyway
+                    if self._inline:
+                        self._run(aclose)
+                    else:
+                        self._runner.run(aclose, timeout)
+        finally:
+            self._runner.stop(timeout)
 
     def __enter__(self) -> SyncLimiter:
         return self
@@ -306,61 +324,128 @@ def _run_inline(coro: Coroutine[Any, Any, T]) -> T:
     raise RuntimeError("the backend suspended; SyncLimiter can run it inline only if it does not")
 
 
+class _Serving:
+    """One running loop thread, with the calls that are still in flight on it."""
+
+    __slots__ = ("closing", "futures", "loop", "pid", "thread")
+
+    def __init__(self, loop: asyncio.AbstractEventLoop, thread: threading.Thread) -> None:
+        self.loop = loop
+        self.thread = thread
+        self.pid = os.getpid()
+        self.closing = False
+        self.futures: set[concurrent.futures.Future[Any]] = set()
+
+
+def _closed_error() -> RuntimeError:
+    return RuntimeError("the SyncLimiter was closed while this call was in flight")
+
+
 class _LoopThread:
     """An event loop in a daemon thread, started on first use."""
 
-    __slots__ = ("_lock", "_loop", "_pid", "_thread")
+    __slots__ = ("_lock", "_serving")
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._loop: asyncio.AbstractEventLoop | None = None
-        self._thread: threading.Thread | None = None
-        self._pid = 0
+        self._serving: _Serving | None = None
 
     @property
     def running(self) -> bool:
         """Whether this process has a loop thread."""
-        return self._loop is not None and self._pid == os.getpid()
+        serving = self._serving
+        return serving is not None and serving.pid == os.getpid()
 
-    def run(self, factory: Callable[[], Coroutine[Any, Any, T]]) -> T:
-        """Run ``factory()`` on the loop and block until it is done."""
-        loop = self._ensure()
-        if threading.current_thread() is self._thread:
-            # A hook calling back into the sync limiter would wait for itself.
-            raise RuntimeError("a SyncLimiter cannot be called from its own event loop thread")
-        future = asyncio.run_coroutine_threadsafe(factory(), loop)
+    def run(
+        self,
+        factory: Callable[[], Coroutine[Any, Any, T]],
+        timeout: float | None = None,
+    ) -> T:
+        """Run ``factory()`` on the loop and block until it is done.
+
+        Raises:
+            RuntimeError: If :meth:`stop` ends the call before it finishes.
+            TimeoutError: If ``timeout`` passes first; the call is cancelled.
+        """
+        # Submitting under the lock means stop() cannot stop or close the loop
+        # between getting it and handing the coroutine over.
+        with self._lock:
+            serving = self._ensure()
+            if threading.current_thread() is serving.thread:
+                # A hook calling back into the sync limiter would wait for itself.
+                raise RuntimeError("a SyncLimiter cannot be called from its own event loop thread")
+            future = asyncio.run_coroutine_threadsafe(factory(), serving.loop)
+            serving.futures.add(future)
+        future.add_done_callback(serving.futures.discard)
         try:
-            return future.result()
-        except BaseException:
+            return future.result(timeout)
+        except concurrent.futures.TimeoutError:
+            if future.done():
+                raise  # the call's own TimeoutError, not ours
+            future.cancel()
+            raise TimeoutError("the call did not finish in time") from None
+        except BaseException as exc:
+            if serving.closing and isinstance(
+                exc, (asyncio.CancelledError, concurrent.futures.CancelledError)
+            ):
+                raise _closed_error() from None
             # E.g. KeyboardInterrupt while waiting: do not leave the call running.
             future.cancel()
             raise
 
-    def stop(self) -> None:
-        """Stop the loop and wait for its thread to finish."""
+    def stop(self, timeout: float = 5.0) -> None:
+        """Cancel the calls in flight, stop the loop and wait for its thread.
+
+        Waits at most about ``timeout`` seconds for the calls to wind down.
+        Whatever is still pending then is failed with ``RuntimeError`` from
+        here, so no caller stays blocked, even behind a task that ignores
+        cancellation.
+        """
         with self._lock:
-            loop, thread = self._loop, self._thread
-            self._loop = self._thread = None
-            if loop is None or thread is None or self._pid != os.getpid():
+            serving, self._serving = self._serving, None
+            if serving is None or serving.pid != os.getpid():
                 return
-            loop.call_soon_threadsafe(loop.stop)
-            thread.join()
+            serving.closing = True
+        loop = serving.loop
+
+        async def drain() -> None:
+            try:
+                tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+                for task in tasks:
+                    task.cancel()
+                if tasks:
+                    await asyncio.wait(tasks, timeout=timeout)
+                await asyncio.wait_for(loop.shutdown_asyncgens(), timeout)
+            except BaseException:
+                pass
+            finally:
+                loop.stop()
+
+        loop.call_soon_threadsafe(lambda: loop.create_task(drain()))
+        serving.thread.join(timeout * 2 + 1)
+        if not serving.thread.is_alive():
             loop.close()
+        for future in tuple(serving.futures):
+            with contextlib.suppress(concurrent.futures.InvalidStateError):
+                future.set_exception(_closed_error())
 
-    def _ensure(self) -> asyncio.AbstractEventLoop:
-        """Return the running loop, starting one (again, after a fork) if needed."""
-        with self._lock:
-            if self._loop is None or self._pid != os.getpid():
-                loop = asyncio.new_event_loop()
-                ready = threading.Event()
+    def _ensure(self) -> _Serving:
+        """Return the running loop, starting one (again, after a fork) if needed.
 
-                def serve() -> None:
-                    asyncio.set_event_loop(loop)
-                    loop.call_soon(ready.set)
-                    loop.run_forever()
+        The caller holds the lock.
+        """
+        serving = self._serving
+        if serving is None or serving.pid != os.getpid():
+            loop = asyncio.new_event_loop()
+            ready = threading.Event()
 
-                thread = threading.Thread(target=serve, name="throttlr-sync", daemon=True)
-                thread.start()
-                ready.wait()
-                self._loop, self._thread, self._pid = loop, thread, os.getpid()
-            return self._loop
+            def serve() -> None:
+                asyncio.set_event_loop(loop)
+                loop.call_soon(ready.set)
+                loop.run_forever()
+
+            thread = threading.Thread(target=serve, name="throttlr-sync", daemon=True)
+            thread.start()
+            ready.wait()
+            serving = self._serving = _Serving(loop, thread)
+        return serving
