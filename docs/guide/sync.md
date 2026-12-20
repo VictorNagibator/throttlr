@@ -49,6 +49,13 @@ limiter = SyncLimiter(Limiter(RedisBackend.from_url("redis://localhost:6379/0"))
 limiter.close()  # on shutdown: closes the backend and stops the loop thread
 ```
 
+`close()` never leaves a thread blocked. Calls still in flight on other
+threads are cancelled and raise `RuntimeError("the SyncLimiter was closed
+...")`; let them finish first if you need their results. `close()` waits at
+most `timeout` seconds (default 5) for the backend's `aclose()` and for the
+cancelled calls to wind down. A closed limiter can be used again: it starts a
+new loop.
+
 !!! warning "Give a sync limiter its own backend"
     An asyncio Redis client belongs to the event loop it first ran on. Do not
     use the backend of a sync limiter from async code too: create a second

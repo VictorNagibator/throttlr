@@ -556,6 +556,14 @@ limiter also means one connection pool for all the threads of a WSGI server.
   `RuntimeError` is raised instead of hanging.
 * A hook that calls back into the same sync limiter would wait for its own
   thread. That call raises `RuntimeError`.
+* `close()` never leaves a caller blocked. It cancels the calls still in
+  flight on the loop, which raise `RuntimeError("the SyncLimiter was closed
+  ...")` in their threads, then shuts down async generators and closes the
+  loop. Submitting a call and stopping the loop are serialised by a lock, so
+  a call is either accepted before the shutdown (and then cancelled) or runs
+  on a fresh loop. Each stage waits at most `timeout` seconds (default 5); a
+  call that ignores cancellation is failed from the closing thread, and the
+  daemon loop thread is abandoned.
 * After a fork, a new loop starts on the first call (the PID is checked), but
   connections opened before the fork belong to the parent.
 * Django async views call the sync limiter through `sync_to_async`, so the
