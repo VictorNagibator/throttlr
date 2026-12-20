@@ -10,6 +10,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 - The FastAPI `RateLimit` dependency works with FastAPI before 0.123.7 again: every
   route that used it answered `422`.
+- Per-route limits in FastAPI no longer share a counter between routers included with
+  different prefixes (`include_router(router, prefix=...)` with FastAPI 0.137 or later)
+  or between different handlers of mounted applications. The counters of these routes
+  start over once after the upgrade.
 
 ## [0.1.2] - 2026-12-15
 

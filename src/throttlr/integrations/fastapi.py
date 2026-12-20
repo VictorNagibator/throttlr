@@ -29,6 +29,9 @@ Only Starlette is needed at runtime; FastAPI resolves the dependency itself.
 # to 0.123.5 does not resolve string annotations on a callable instance (it
 # has no ``__globals__``), so ``request`` and ``response`` of
 # ``RateLimit.__call__`` would be taken for query parameters (422 on every route).
+from collections.abc import Mapping
+from typing import Any
+
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import Response
@@ -122,7 +125,44 @@ class RateLimit:
 
 
 def _route_id(request: Request) -> str:
-    """``METHOD /path/{template}`` of the matched route, or the raw path as a fallback."""
-    route = request.scope.get("route")
-    path = getattr(route, "path", None) or request.url.path
-    return f"{request.method} {path}"
+    """``METHOD /prefix/{template}`` of the matched route, or the raw path as a fallback.
+
+    Nothing in it may come from the URL itself: a client that could change its
+    key by changing the URL would get a fresh quota each time. Two things are
+    added to ``route.path``: the ``include_router`` prefix, which FastAPI 0.137
+    and later no longer puts there, and the handler's name inside a mounted
+    application, whose routes do not know where they are mounted.
+    """
+    scope = request.scope
+    path = getattr(scope.get("route"), "path", None)
+    if not path:
+        return f"{request.method} {request.url.path}"
+    return f"{request.method} {_mounted_handler(scope)}{_include_prefix(scope)}{path}"
+
+
+def _include_prefix(scope: Mapping[str, Any]) -> str:
+    """Prefix given to ``include_router``, accumulated over nested includes.
+
+    FastAPI 0.137 keeps it only in private scope data, so every step is
+    checked and a missing or unexpected shape yields ``""`` (the old behaviour).
+    """
+    info = scope.get("fastapi")
+    included = info.get("included_router") if isinstance(info, dict) else None
+    prefix = getattr(getattr(included, "include_context", None), "prefix", None)
+    return prefix.rstrip("/") if isinstance(prefix, str) else ""
+
+
+def _mounted_handler(scope: Mapping[str, Any]) -> str:
+    """``[module.function]`` of the handler if it is in a mounted app, else ``""``.
+
+    It tells the routes of different mounted applications apart. The mount
+    path would be more obvious, but the scope only has it with its parameters
+    filled in: under ``app.mount("/tenants/{tenant}", sub)`` a client could
+    invent tenants to escape the limit.
+    """
+    # Starlette's Mount sets this key; a deployment root_path alone does not.
+    if "app_root_path" not in scope:
+        return ""
+    endpoint = scope.get("endpoint")
+    name = getattr(endpoint, "__qualname__", type(endpoint).__qualname__)
+    return f"[{getattr(endpoint, '__module__', '')}.{name}]"
