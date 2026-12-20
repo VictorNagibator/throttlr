@@ -23,6 +23,7 @@ memory is bounded by ``max_size`` entries.
 from __future__ import annotations
 
 import threading
+from collections import OrderedDict
 from collections.abc import Sequence
 from typing import NamedTuple
 
@@ -77,7 +78,9 @@ class DenyCache:
         # refuses every older token: less precise, never wrong.
         self._epoch = 0
         self._floor = 0
-        self._tombstones: dict[str, int] = {}
+        # An OrderedDict because a plain dict does not drop its oldest key in
+        # constant time, and once full this happens on every forget.
+        self._tombstones: OrderedDict[str, int] = OrderedDict()
         # Every operation is a few dictionary steps; the lock makes them safe
         # when one cache is shared between threads.
         self._lock = threading.Lock()
@@ -176,8 +179,7 @@ class DenyCache:
                 self._entries.pop(check.key, None)
                 self._tombstones.pop(check.key, None)  # re-insert: newest
                 if len(self._tombstones) >= self._max_size:
-                    oldest = next(iter(self._tombstones))
-                    self._floor = max(self._floor, self._tombstones.pop(oldest))
+                    _, self._floor = self._tombstones.popitem(last=False)
                 self._tombstones[check.key] = self._epoch
 
     def clear(self) -> None:
