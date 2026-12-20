@@ -418,6 +418,15 @@ less; otherwise it goes to the backend as usual.
   limiter clears the entries of its rates (any commit, which is simpler and
   only conservative). A refund by another process is invisible here, so its
   client may be denied locally for the rest of its `retry_after` at worst.
+* A denial is a copy of backend state, so it must not outlive a reset or
+  refund that happened while the request was in flight, in either order.
+  `DenyCache.token()` is read before the backend call (one integer read) and
+  passed to `store`, which skips rates forgotten since: `forget` bumps a
+  counter and leaves a per-key tombstone. Tombstones are bounded by
+  `max_size`; dropping one raises a floor that refuses every older token, so
+  the cost of the bound is more backend calls, never a stale denial. `clear`
+  raises the floor. `token` is optional in `store`, so custom callers keep
+  the old behaviour.
 * Degraded denials are never cached: they come from the failure policy, not
   from a count. The cache is consulted before the circuit breaker, so known
   denials stay accurate during an outage, even under fail-open.
@@ -498,7 +507,11 @@ random traffic.
   rate. Finding a key's state without them would mean a `SCAN` of the whole
   keyspace. Reset always raises on backend failure: silently doing nothing
   would leave a client blocked that an operator meant to unblock. The
-  deny-cache forgets the rates before the backend call.
+  deny-cache forgets the rates before the backend call (a failed reset leaves
+  no stale denial) and again after it, successful or not: a hit denied by the
+  old state while the reset was in flight would otherwise be cached for its
+  whole `retry_after`. A hit decided before the reset but answered after it is
+  refused by the token described in D20.
 * `Backend` gains `peek` and `reset`, which custom backends must implement.
 
 ## D23. The sync API drives the async limiter

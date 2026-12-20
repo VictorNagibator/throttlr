@@ -14,6 +14,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   different prefixes (`include_router(router, prefix=...)` with FastAPI 0.137 or later)
   or between different handlers of mounted applications. The counters of these routes
   start over once after the upgrade.
+- The deny-cache no longer keeps a stale denial when `Limiter.reset()` or a reservation's
+  refund runs while another request is in flight; it could block a client for the whole
+  `retry_after`. New `DenyCache.token()`, and `DenyCache.store()` takes an optional `token`.
 
 ## [0.1.2] - 2026-12-15
 

@@ -39,6 +39,9 @@ clears the affected entries. A refund made by another process is not seen
 here, so its client may be denied locally for at most the rest of its
 `retry_after`.
 
+A `reset`, or a refund, that runs while a request is in flight is handled too:
+a denial the backend decided before it is not stored.
+
 ## During an outage
 
 The cache is consulted before the backend and its circuit breaker. Clients

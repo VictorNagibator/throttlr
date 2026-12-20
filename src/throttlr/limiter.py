@@ -294,7 +294,13 @@ class Limiter:
             # otherwise outlive the state it was copied from.
             self._deny_cache.forget(checks)
         keys = [check.key for check in checks]
-        await self._breaker.call(lambda: self._backend.reset(keys))
+        try:
+            await self._breaker.call(lambda: self._backend.reset(keys))
+        finally:
+            if self._deny_cache is not None:
+                # Again after it: a hit that ran while the reset was in
+                # flight may have been denied by the old state.
+                self._deny_cache.forget(checks)
 
     def reserve(self, key: str, *rates: RateSpec, cost: int) -> PendingReservation:
         """Charge an estimated cost now and correct it once the real cost is known.
@@ -444,6 +450,7 @@ class Limiter:
                     self._report(operation, key, checks, cost, cached, None, 0.0, cached=True)
                 self._log_shadow_denial(key, cached)
                 return cached, 0.0
+        token = self._deny_cache.token() if self._deny_cache is not None else 0
         timer = _Timer() if self._hooks else None
         try:
             outcome = await self._breaker.call(
@@ -466,7 +473,7 @@ class Limiter:
             charged_at = outcome.now
             error = None
             if self._deny_cache is not None and not result.allowed:
-                self._deny_cache.store(checks, outcome.results, cost)
+                self._deny_cache.store(checks, outcome.results, cost, token)
         if timer is not None:
             self._report(operation, key, checks, cost, result, error, timer.elapsed)
         self._log_shadow_denial(key, result)
