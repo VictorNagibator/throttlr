@@ -1,7 +1,7 @@
 from datetime import timedelta
 
 import pytest
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from throttlr import Rate, RateParseError
@@ -138,3 +138,46 @@ class TestStr:
 def test_str_parse_roundtrip(limit: int, count: int, unit: str) -> None:
     rate = Rate.parse(f"{limit}/{count}{unit}")
     assert Rate.parse(str(rate)) == rate
+
+
+class TestNonFinitePeriod:
+    @pytest.mark.parametrize("period", [float("inf"), float("-inf"), float("nan")])
+    def test_constructor_rejects(self, period: float) -> None:
+        with pytest.raises(ValueError, match="finite"):
+            Rate(1, period)
+
+    def test_parse_overflow_is_parse_error(self) -> None:
+        with pytest.raises(RateParseError):
+            Rate.parse("5/" + "9" * 400 + "s")
+
+
+class TestRenderingRoundTrip:
+    @pytest.mark.parametrize(
+        ("period", "text"),
+        [
+            (1e-5, "1/0.00001s"),
+            (1.5e-7, "1/0.00000015s"),
+            (1e16 + 2, "1/10000000000000002s"),
+            (1.5, "1/1500ms"),
+            (0.0015, "1/0.0015s"),
+        ],
+    )
+    def test_no_exponent(self, period: float, text: str) -> None:
+        assert str(Rate(1, period)) == text
+        assert Rate.parse(text) == Rate(1, period)
+
+    @given(
+        limit=st.integers(1, 10**6),
+        digits=st.integers(1, 10**9),
+        scale=st.integers(0, 6),
+    )
+    def test_str_round_trips(self, limit: int, digits: int, scale: int) -> None:
+        # Decimal-looking periods (digits / 10**scale). Arbitrary floats are
+        # excluded on purpose: the whole-unit tolerance in __str__ makes nearly
+        # equal periods (1.0 and 1.0000000000000002) render alike, and
+        # n * 0.001 is not always the float nearest to the decimal n/1000, so
+        # periods rendered in ms (e.g. 30.9 -> "30900ms" -> 30.900000000000002)
+        # are skipped.
+        rate = Rate(limit, digits / 10**scale)
+        assume(not str(rate).endswith("ms"))
+        assert Rate.parse(str(rate)) == rate
