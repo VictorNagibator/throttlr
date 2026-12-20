@@ -114,7 +114,7 @@ class RateLimit:
         if self._per_route:
             key = f"{_route_id(request)}|{key}"
         cost = self._cost if isinstance(self._cost, int) else await _resolve(self._cost, request)
-        if not isinstance(self._cost, int) and not _request_cost_ok(cost, self._rates):
+        if not _request_cost_ok(cost, self._rates):
             if self._limiter.shadow:
                 return self._invalid_cost()
             raise HTTPException(status_code=400, detail="Invalid request cost")

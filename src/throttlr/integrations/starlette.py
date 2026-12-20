@@ -196,7 +196,7 @@ class RateLimitMiddleware:
 
         key = await _resolve(self._key, request)
         cost = self._cost if isinstance(self._cost, int) else await _resolve(self._cost, request)
-        if not isinstance(self._cost, int) and not _request_cost_ok(cost, self._rates):
+        if not _request_cost_ok(cost, self._rates):
             if self._limiter.shadow:
                 # Shadow never blocks, and nothing is counted.
                 await self._app(scope, receive, send)
