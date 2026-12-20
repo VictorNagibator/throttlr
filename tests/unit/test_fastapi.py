@@ -148,6 +148,21 @@ async def test_nested_include_router_prefixes(limiter: Limiter) -> None:
     assert await _statuses(app, paths) == [200, 200, 200, 429, 429, 429]
 
 
+async def test_empty_route_path_is_keyed_by_the_prefix_template(limiter: Limiter) -> None:
+    router = APIRouter()
+
+    @router.get("", dependencies=[Depends(RateLimit(limiter, "1/minute"))])
+    async def root() -> None: ...
+
+    app, sub = FastAPI(), FastAPI()
+    app.include_router(router, prefix="/users/{user}")
+    sub.include_router(router, prefix="/s")
+    app.mount("/tenants/{tenant}", sub)
+    # Changing the URL must not give a fresh counter.
+    paths = ["/users/1", "/users/2", "/tenants/a/s", "/tenants/b/s"]
+    assert await _statuses(app, paths) == [200, 429, 200, 429]
+
+
 async def test_mounted_apps_do_not_share_a_counter(limiter: Limiter) -> None:
     app = FastAPI()
     limit = RateLimit(limiter, "1/minute")
