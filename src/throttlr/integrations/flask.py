@@ -42,7 +42,6 @@ from throttlr._ip import ip_key, validate_prefixes
 from throttlr.headers import HeaderStyle, rate_limit_headers
 from throttlr.limiter import RateSpec, _normalize_rates, _request_cost_ok, _validate_cost
 from throttlr.rate import Rate
-from throttlr.result import RateLimitResult
 from throttlr.sync import SyncLimiter
 
 __all__ = [
@@ -144,41 +143,37 @@ class _Policy:
         self.cost = cost
         self.headers: HeaderStyle = headers
 
-    def check(
-        self, key_prefix: str = ""
-    ) -> Response | tuple[RateLimitResult, dict[str, str]] | None:
+    def check(self, key_prefix: str = "") -> tuple[Response | None, dict[str, str]]:
         """Decide on the current request.
 
-        Returns ``None`` in shadow mode (let the request through untouched), a
-        ``400`` response for an invalid request cost, otherwise the result and
-        the headers to send.
+        Returns the ``429`` response (``400`` for an invalid request cost), or
+        ``None`` to let the request through, and the headers to add to the
+        view's response (none in shadow mode).
         """
         key = key_prefix + self.key(request)
         cost = self.cost if isinstance(self.cost, int) else self.cost(request)
         if not _request_cost_ok(cost, self.rates):
             g.rate_limit = None  # nothing was counted
             if self.limiter.limiter.shadow:
-                return None
-            return _invalid_cost()
+                return None, {}
+            return _refuse(400, "Invalid request cost"), {}
         result = self.limiter.hit(key, self.rates, cost=cost)
         g.rate_limit = result
         if result.shadow:
-            return None
+            return None, {}
         # A degraded result's quota is unknown: send Retry-After at most.
         style = None if result.degraded else self.headers
-        return result, rate_limit_headers(result, self.rates, style)
+        headers = rate_limit_headers(result, self.rates, style)
+        if result.allowed:
+            return None, headers
+        denied = _refuse(429, "Too Many Requests")
+        denied.headers.update(headers)
+        return denied, {}
 
 
-def _too_many(headers: dict[str, str]) -> Response:
-    response = jsonify(detail="Too Many Requests")
-    response.status_code = 429
-    response.headers.update(headers)
-    return response
-
-
-def _invalid_cost() -> Response:
-    response = jsonify(detail="Invalid request cost")
-    response.status_code = 400
+def _refuse(status: int, detail: str) -> Response:
+    response = jsonify(detail=detail)
+    response.status_code = status
     return response
 
 
@@ -248,15 +243,10 @@ class RateLimit:
         return wrapper  # type: ignore[return-value]
 
     def _enter(self) -> Response | None:
-        """Check the limit; return the 429 response, or schedule the headers."""
-        decision = self._policy.check(_route_id() + "|" if self._per_route else "")
-        if decision is None:
-            return None
-        if isinstance(decision, Response):
-            return decision
-        result, headers = decision
-        if not result.allowed:
-            return _too_many(headers)
+        """Check the limit; return the refusal, or schedule the headers."""
+        denied, headers = self._policy.check(_route_id() + "|" if self._per_route else "")
+        if denied is not None:
+            return denied
 
         @after_this_request
         def add_headers(response: Response) -> Response:
@@ -319,14 +309,9 @@ class RateLimitExtension:
     def _before(self) -> Response | None:
         if self._exempt is not None and self._exempt():
             return None
-        decision = self._policy.check()
-        if decision is None:
-            return None
-        if isinstance(decision, Response):
-            return decision
-        result, headers = decision
-        if not result.allowed:
-            return _too_many(headers)
+        denied, headers = self._policy.check()
+        if denied is not None:
+            return denied
         g._throttlr_headers = headers
         return None
 
