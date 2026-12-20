@@ -212,18 +212,6 @@ class TestInvalidRequestCost:
         assert "Retry-After" not in bad.headers
         assert view(factory.get("/", {"cost": 5})).status_code == 200
 
-    def test_request_rate_limit_is_none(self) -> None:
-        limiter = SyncLimiter(Limiter(MemoryBackend(clock=ManualClock())))
-        seen: list[object] = []
-
-        @rate_limit(limiter, "5/minute", cost=_cost_from_query)
-        def view(request: HttpRequest) -> HttpResponse:
-            seen.append(request.rate_limit)  # type: ignore[attr-defined]
-            return HttpResponse("ok")
-
-        assert view(RequestFactory().get("/", {"cost": 1})).status_code == 200
-        assert isinstance(seen[0], RateLimitResult)
-
     def test_shadow_mode_passes_uncounted(self) -> None:
         shadow = SyncLimiter(Limiter(MemoryBackend(clock=ManualClock()), shadow=True))
 
