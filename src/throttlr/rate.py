@@ -15,9 +15,11 @@ Rates are written as compact human-readable strings::
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from datetime import timedelta
+from decimal import Decimal
 from typing import Final
 
 from throttlr.exceptions import RateParseError
@@ -87,7 +89,7 @@ class Rate:
 
     Attributes:
         limit: Maximum total cost allowed within one period. Must be positive.
-        period: Length of the period in seconds. Must be positive.
+        period: Length of the period in seconds. Must be positive and finite.
 
     Example:
         >>> r = Rate(100, 60)
@@ -106,8 +108,8 @@ class Rate:
             raise TypeError(f"limit must be an int, got {type(self.limit).__name__}")
         if self.limit <= 0:
             raise ValueError(f"limit must be positive, got {self.limit}")
-        if self.period <= 0:
-            raise ValueError(f"period must be positive, got {self.period}")
+        if not math.isfinite(self.period) or self.period <= 0:
+            raise ValueError(f"period must be positive and finite, got {self.period}")
         # Normalise ints to float so that Rate(1, 60) == Rate(1, 60.0) and
         # hashing is consistent. object.__setattr__ is the standard way to
         # assign inside a frozen dataclass.
@@ -204,4 +206,9 @@ class Rate:
                 n = round(count)
                 return f"{self.limit}/{name}" if n == 1 else f"{self.limit}/{n}{name}"
         # Not a whole number of any unit (e.g. 1.5 ms): fall back to seconds.
-        return f"{self.limit}/{self.period!r}s"
+        # repr() may use an exponent ("1e-05"), which parse() rejects; spell
+        # it out. Periods whose repr has no exponent render exactly as before.
+        text = repr(self.period)
+        if "e" in text:
+            text = format(Decimal(text), "f")
+        return f"{self.limit}/{text}s"

@@ -20,6 +20,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - `RedisBackend.from_url` sets `socket_timeout` and `socket_connect_timeout` to 5 seconds
   unless they are given. redis-py before version 8 has no timeout, so a server that never
   answered hung requests and the failure policy never applied. Pass `None` for no timeout.
+- `Rate` rejects NaN and infinite periods, and `str(rate)` no longer uses an exponent
+  (`1/1e-05s`), which `Rate.parse` did not accept.
 
 ## [0.1.2] - 2026-12-15
 
