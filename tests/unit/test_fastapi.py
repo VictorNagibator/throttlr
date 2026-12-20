@@ -4,6 +4,7 @@ import httpx
 import pytest
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import PlainTextResponse
+from starlette.responses import Response
 
 from throttlr import Limiter, ManualClock, MemoryBackend, RateLimitResult, RateParseError
 from throttlr.integrations.fastapi import RateLimit, by_header, by_ip
@@ -215,3 +216,12 @@ def test_api_keys_are_not_stored_in_clear() -> None:
     assert isinstance(key, str)
     assert "secret-value" not in key
     assert key.startswith("x-api-key:")
+
+
+def test_call_annotations_are_real_classes() -> None:
+    # FastAPI 0.115.2-0.123.5 cannot resolve string annotations on a callable
+    # instance, so request/response would become query parameters (422). Keep
+    # them real classes: no `from __future__ import annotations` in the module.
+    hints = RateLimit.__call__.__annotations__
+    assert hints["request"] is Request
+    assert hints["response"] is Response

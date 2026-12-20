@@ -6,6 +6,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The FastAPI `RateLimit` dependency works with FastAPI before 0.123.7 again: every
+  route that used it answered `422`.
+
 ## [0.1.2] - 2026-12-15
 
 ### Added
