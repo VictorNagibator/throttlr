@@ -17,6 +17,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - The deny-cache no longer keeps a stale denial when `Limiter.reset()` or a reservation's
   refund runs while another request is in flight; it could block a client for the whole
   `retry_after`. New `DenyCache.token()`, and `DenyCache.store()` takes an optional `token`.
+- `RedisBackend.from_url` sets `socket_timeout` and `socket_connect_timeout` to 5 seconds
+  unless they are given. redis-py before version 8 has no timeout, so a server that never
+  answered hung requests and the failure policy never applied. Pass `None` for no timeout.
 
 ## [0.1.2] - 2026-12-15
 

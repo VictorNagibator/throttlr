@@ -1,7 +1,9 @@
 """RedisBackend behaviour that needs no running Redis server."""
 
+from typing import Any
+
 import pytest
-from redis.asyncio import Redis
+from redis.asyncio import Redis, RedisCluster
 
 import throttlr.backends
 from throttlr import BackendError, Limiter, ManualClock, Rate
@@ -107,3 +109,53 @@ async def test_unexpected_reply_becomes_backend_error(reply: object) -> None:
 async def test_unexpected_reply_follows_failure_policy() -> None:
     limiter = Limiter(RedisBackend(FakeReplyClient(b"short")), on_backend_error="allow")
     assert (await limiter.hit("u", "1/s")).allowed
+
+
+def _kwargs(client: Redis | RedisCluster, cluster: bool) -> dict[str, object]:
+    if cluster:
+        assert isinstance(client, RedisCluster)
+        return client.nodes_manager.connection_kwargs
+    assert isinstance(client, Redis)
+    return client.connection_pool.connection_kwargs
+
+
+@pytest.mark.parametrize("cluster", [False, True])
+@pytest.mark.parametrize(
+    ("url", "kwargs", "expected"),
+    [
+        ("redis://localhost:6379/0", {}, (5.0, 5.0)),
+        ("redis://localhost:6379/0", {"socket_timeout": 0.5}, (0.5, 5.0)),
+        (
+            "redis://localhost:6379/0",
+            {"socket_timeout": 1.0, "socket_connect_timeout": 2.0},
+            (1.0, 2.0),
+        ),
+        ("redis://localhost:6379/0?socket_timeout=0.25", {}, (0.25, 5.0)),
+        (
+            "redis://localhost:6379/0?socket_timeout=0.25&socket_connect_timeout=0.75",
+            {},
+            (0.25, 0.75),
+        ),
+        ("redis://localhost:6379/0", {"socket_timeout": None}, (None, 5.0)),
+        (
+            "redis://localhost:6379/0",
+            {"socket_timeout": None, "socket_connect_timeout": None},
+            (None, None),
+        ),
+    ],
+)
+def test_from_url_timeouts(
+    url: str, kwargs: dict[str, Any], expected: tuple[object, object], cluster: bool
+) -> None:
+    backend = RedisBackend.from_url(url, cluster=cluster, **kwargs)
+    conn = _kwargs(backend._client, cluster)
+    assert (conn["socket_timeout"], conn["socket_connect_timeout"]) == expected
+
+
+def test_constructor_leaves_user_client_alone() -> None:
+    client = Redis(socket_timeout=None, socket_connect_timeout=None)
+    backend = RedisBackend(client)
+    assert backend._client is client
+    conn = client.connection_pool.connection_kwargs
+    assert conn["socket_timeout"] is None
+    assert conn["socket_connect_timeout"] is None

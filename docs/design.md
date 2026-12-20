@@ -132,6 +132,12 @@ backend and probes it periodically.
   rest of the breaker's cooldown, or a full cooldown if the circuit is not
   open yet. `enforce()`, the decorator and `async with reserve(...)` treat a
   degraded denial like any other (`RateLimitExceeded`).
+* The policy needs an error to act on. redis-py 5 to 7 has no socket timeout
+  by default, so a server that accepts the connection and never answers would
+  hang the request forever. `RedisBackend.from_url` therefore defaults
+  `socket_timeout` and `socket_connect_timeout` to 5 s (redis-py 8.2's own
+  default) unless given as keywords or in the URL; `None` still means no
+  timeout. A client passed to the constructor is left untouched.
 * The HTTP integrations send no quota headers for a degraded result (they
   would be invented) but keep `429` with `Retry-After` for a degraded denial.
 * Reservations: a fail-open reservation charged nothing, so its `commit()` is
