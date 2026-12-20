@@ -214,12 +214,10 @@ class SyncLimiter:
         """
         aclose = getattr(self._limiter.backend, "aclose", None)
         try:
-            if aclose is not None and (self._inline or self._runner.running):
+            # Never running for an inline backend: MemoryBackend has no aclose().
+            if aclose is not None and self._runner.running:
                 with contextlib.suppress(TimeoutError):  # stuck: stop the loop anyway
-                    if self._inline:
-                        self._run(aclose)
-                    else:
-                        self._runner.run(aclose, timeout)
+                    self._runner.run(aclose, timeout)
         finally:
             self._runner.stop(timeout)
 
@@ -327,13 +325,12 @@ def _run_inline(coro: Coroutine[Any, Any, T]) -> T:
 class _Serving:
     """One running loop thread, with the calls that are still in flight on it."""
 
-    __slots__ = ("closing", "futures", "loop", "pid", "thread")
+    __slots__ = ("futures", "loop", "pid", "thread")
 
     def __init__(self, loop: asyncio.AbstractEventLoop, thread: threading.Thread) -> None:
         self.loop = loop
         self.thread = thread
         self.pid = os.getpid()
-        self.closing = False
         self.futures: set[concurrent.futures.Future[Any]] = set()
 
 
@@ -384,11 +381,11 @@ class _LoopThread:
                 raise  # the call's own TimeoutError, not ours
             future.cancel()
             raise TimeoutError("the call did not finish in time") from None
-        except BaseException as exc:
-            if serving.closing and isinstance(
-                exc, (asyncio.CancelledError, concurrent.futures.CancelledError)
-            ):
+        except concurrent.futures.CancelledError:
+            if self._serving is not serving:  # cancelled by stop()
                 raise _closed_error() from None
+            raise
+        except BaseException:
             # E.g. KeyboardInterrupt while waiting: do not leave the call running.
             future.cancel()
             raise
@@ -405,7 +402,6 @@ class _LoopThread:
             serving, self._serving = self._serving, None
             if serving is None or serving.pid != os.getpid():
                 return
-            serving.closing = True
         loop = serving.loop
 
         async def drain() -> None:
