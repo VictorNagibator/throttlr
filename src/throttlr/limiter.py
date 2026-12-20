@@ -634,6 +634,19 @@ def _validate_cost(cost: int, rates: Sequence[Rate]) -> None:
         )
 
 
+def _request_cost_ok(cost: int, rates: Sequence[Rate]) -> bool:
+    """Whether a cost computed from a client request is within ``1..smallest limit``.
+
+    The HTTP integrations call this before ``hit()`` so that a client-controlled
+    cost it cannot satisfy becomes a ``400`` instead of the ``ValueError`` of
+    :func:`_validate_cost` (a ``500``). A non-int is still a ``TypeError``: the
+    cost function is buggy, not the client.
+    """
+    if isinstance(cost, bool) or not isinstance(cost, int):
+        raise TypeError(f"cost must be an int, got {type(cost).__name__}")
+    return 1 <= cost <= min(rate.limit for rate in rates)
+
+
 def _combine(results: Sequence[RateLimitResult]) -> RateLimitResult:
     """Merge per-rate results into the single result returned to the caller.
 

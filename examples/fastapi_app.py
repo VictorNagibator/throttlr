@@ -23,7 +23,7 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 
 from throttlr import Limiter, RateLimitExceeded, RateLimitResult
 from throttlr.backends import Backend, MemoryBackend
@@ -88,14 +88,17 @@ async def generate(quota: RateLimitResult = Depends(generate_limit)) -> dict[str
 # --- 4. A token budget: cost depends on the request -----------------------------
 def requested_tokens(request: Request) -> int:
     """Charge each request by the number of tokens it asks for."""
-    return int(request.query_params.get("max_tokens", "256"))
+    try:
+        return int(request.query_params.get("max_tokens", "256"))
+    except ValueError:
+        return 0  # not a number: RateLimit answers 400
 
 
 @app.get(
     "/v1/complete",
     dependencies=[Depends(RateLimit(limiter, "100000/minute", cost=requested_tokens))],
 )
-async def complete(max_tokens: int = 256) -> dict[str, int]:
+async def complete(max_tokens: int = Query(256, ge=1, le=100_000)) -> dict[str, int]:
     """Complete a prompt within a budget of 100k tokens per minute per client."""
     return {"tokens_reserved": max_tokens}
 
@@ -107,7 +110,11 @@ async def fake_llm(max_tokens: int) -> int:
 
 
 @app.get("/v1/chat")
-async def chat(request: Request, response: Response, max_tokens: int = 256) -> dict[str, int]:
+async def chat(
+    request: Request,
+    response: Response,
+    max_tokens: int = Query(256, ge=1, le=100_000),  # reserve() rejects costs over the limit
+) -> dict[str, int]:
     """Charge ``max_tokens`` up front, then refund what the model did not use."""
     client = request.client.host if request.client else "unknown"
     try:

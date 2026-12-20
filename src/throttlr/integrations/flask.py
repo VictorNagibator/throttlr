@@ -23,7 +23,9 @@ Example:
             return {"status": "ok"}
 
 Denied requests get a ``429`` JSON response with ``Retry-After``; admitted ones
-get the rate limit headers. The decision is in ``flask.g.rate_limit``.
+get the rate limit headers. The decision is in ``flask.g.rate_limit`` (``None``
+when a ``cost`` function returned an int outside ``1..smallest limit``: that
+request gets a ``400`` and consumes nothing).
 """
 
 from __future__ import annotations
@@ -38,7 +40,7 @@ from flask import Flask, Request, Response, after_this_request, g, jsonify, requ
 
 from throttlr._ip import ip_key, validate_prefixes
 from throttlr.headers import HeaderStyle, rate_limit_headers
-from throttlr.limiter import RateSpec, _normalize_rates, _validate_cost
+from throttlr.limiter import RateSpec, _normalize_rates, _request_cost_ok, _validate_cost
 from throttlr.rate import Rate
 from throttlr.result import RateLimitResult
 from throttlr.sync import SyncLimiter
@@ -142,14 +144,22 @@ class _Policy:
         self.cost = cost
         self.headers: HeaderStyle = headers
 
-    def check(self, key_prefix: str = "") -> tuple[RateLimitResult, dict[str, str]] | None:
+    def check(
+        self, key_prefix: str = ""
+    ) -> Response | tuple[RateLimitResult, dict[str, str]] | None:
         """Decide on the current request.
 
-        Returns ``None`` in shadow mode (let the request through untouched),
-        otherwise the result and the headers to send.
+        Returns ``None`` in shadow mode (let the request through untouched), a
+        ``400`` response for an invalid request cost, otherwise the result and
+        the headers to send.
         """
         key = key_prefix + self.key(request)
         cost = self.cost if isinstance(self.cost, int) else self.cost(request)
+        if not isinstance(self.cost, int) and not _request_cost_ok(cost, self.rates):
+            g.rate_limit = None  # nothing was counted
+            if self.limiter.limiter.shadow:
+                return None
+            return _invalid_cost()
         result = self.limiter.hit(key, self.rates, cost=cost)
         g.rate_limit = result
         if result.shadow:
@@ -163,6 +173,12 @@ def _too_many(headers: dict[str, str]) -> Response:
     response = jsonify(detail="Too Many Requests")
     response.status_code = 429
     response.headers.update(headers)
+    return response
+
+
+def _invalid_cost() -> Response:
+    response = jsonify(detail="Invalid request cost")
+    response.status_code = 400
     return response
 
 
@@ -236,6 +252,8 @@ class RateLimit:
         decision = self._policy.check(_route_id() + "|" if self._per_route else "")
         if decision is None:
             return None
+        if isinstance(decision, Response):
+            return decision
         result, headers = decision
         if not result.allowed:
             return _too_many(headers)
@@ -304,6 +322,8 @@ class RateLimitExtension:
         decision = self._policy.check()
         if decision is None:
             return None
+        if isinstance(decision, Response):
+            return decision
         result, headers = decision
         if not result.allowed:
             return _too_many(headers)

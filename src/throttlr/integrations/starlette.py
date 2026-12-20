@@ -30,7 +30,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from throttlr._ip import ip_key, validate_prefixes
 from throttlr.headers import HeaderStyle, rate_limit_headers
-from throttlr.limiter import Limiter, RateSpec, _normalize_rates, _validate_cost
+from throttlr.limiter import Limiter, RateSpec, _normalize_rates, _request_cost_ok, _validate_cost
 
 __all__ = ["CostFunc", "KeyFunc", "RateLimitMiddleware", "by_header", "by_ip", "by_network"]
 
@@ -152,8 +152,13 @@ class RateLimitMiddleware:
             (health checks, metrics endpoints...).
         headers: Header style, see :mod:`throttlr.headers`.
 
-    With a limiter in shadow mode every request passes untouched: no ``429``
-    and no headers.
+    A ``cost`` function that returns an int below 1 or above the smallest limit
+    (typically from a client-controlled value) gets a ``400`` response with the
+    detail ``"Invalid request cost"``: nothing is consumed and no quota headers
+    are sent. Any other return type is a ``TypeError`` (a bug in the function).
+
+    With a limiter in shadow mode every request passes untouched: no ``429``,
+    no ``400`` and no headers.
     """
 
     def __init__(
@@ -191,6 +196,15 @@ class RateLimitMiddleware:
 
         key = await _resolve(self._key, request)
         cost = self._cost if isinstance(self._cost, int) else await _resolve(self._cost, request)
+        if not isinstance(self._cost, int) and not _request_cost_ok(cost, self._rates):
+            if self._limiter.shadow:
+                # Shadow never blocks, and nothing is counted.
+                await self._app(scope, receive, send)
+                return
+            await JSONResponse({"detail": "Invalid request cost"}, status_code=400)(
+                scope, receive, send
+            )
+            return
         result = await self._limiter.hit(key, self._rates, cost=cost)
         if result.shadow:
             # Let everything through untouched, see RateLimit.__call__.

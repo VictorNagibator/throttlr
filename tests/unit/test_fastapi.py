@@ -326,3 +326,54 @@ def test_call_annotations_are_real_classes() -> None:
     hints = RateLimit.__call__.__annotations__
     assert hints["request"] is Request
     assert hints["response"] is Response
+
+
+def _cost_from_query(request: Request) -> int:
+    return int(request.query_params["cost"])
+
+
+def _cost_app(limiter: Limiter) -> FastAPI:
+    app = FastAPI()
+
+    @app.get("/c")
+    async def endpoint(
+        quota: RateLimitResult = Depends(RateLimit(limiter, "5/minute", cost=_cost_from_query)),  # noqa: B008
+    ) -> dict[str, int]:
+        return {"remaining": quota.remaining, "allowed": quota.allowed}
+
+    return app
+
+
+@pytest.mark.parametrize("cost", [6, 999999999, 0, -3])
+async def test_invalid_request_cost_is_400_and_consumes_nothing(
+    limiter: Limiter, cost: int
+) -> None:
+    async with client_for(_cost_app(limiter)) as client:
+        bad = await client.get("/c", params={"cost": cost})
+        assert bad.status_code == 400
+        assert bad.json() == {"detail": "Invalid request cost"}
+        assert "RateLimit" not in bad.headers
+        assert "Retry-After" not in bad.headers
+        ok = await client.get("/c", params={"cost": 5})
+        assert ok.status_code == 200
+        assert ok.json() == {"remaining": 0, "allowed": True}
+
+
+async def test_invalid_request_cost_in_shadow_mode_passes_uncounted(clock: ManualClock) -> None:
+    shadow = Limiter(MemoryBackend(clock=clock), shadow=True)
+    async with client_for(_cost_app(shadow)) as client:
+        response = await client.get("/c", params={"cost": 999})
+        assert response.status_code == 200
+        assert response.json() == {"remaining": 0, "allowed": False}  # would be a 400
+        assert "RateLimit" not in response.headers
+
+
+async def test_non_int_request_cost_is_a_type_error(limiter: Limiter) -> None:
+    app = FastAPI()
+
+    @app.get("/c", dependencies=[Depends(RateLimit(limiter, "5/minute", cost=lambda r: 1.5))])  # type: ignore[arg-type,return-value]
+    async def endpoint() -> None: ...
+
+    async with client_for(app) as client:
+        with pytest.raises(TypeError):
+            await client.get("/c")
