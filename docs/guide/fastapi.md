@@ -139,6 +139,17 @@ async def requested_tokens(request: Request) -> int:
 RateLimit(limiter, "200000/minute", key=by_header("X-API-Key"), cost=requested_tokens)
 ```
 
+If the function returns an int below 1 or above the smallest limit, the
+request could never be admitted. Because the value usually comes from the
+client (`?max_tokens=999999999`), the dependency and the middleware answer
+`400` with `{"detail": "Invalid request cost"}` instead of failing with a
+`500`. Nothing is consumed and no quota headers or `Retry-After` are sent. A
+non-int return value is still a `TypeError`: that is a bug in your function.
+In [shadow mode](shadow-mode.md) the request passes untouched and is not
+counted; the dependency then returns a would-be denial (`allowed=False`,
+`remaining=0`). Validate the same parameter in your endpoint
+(`Query(ge=1, le=...)`) so it never reaches `limiter.reserve()` out of range.
+
 To charge the real token count once the response is known, use a
 [reservation](reservations.md) inside the endpoint instead.
 

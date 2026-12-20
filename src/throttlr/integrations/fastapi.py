@@ -45,7 +45,7 @@ from throttlr.integrations.starlette import (
     by_ip,
     by_network,
 )
-from throttlr.limiter import Limiter, RateSpec, _normalize_rates, _validate_cost
+from throttlr.limiter import Limiter, RateSpec, _normalize_rates, _request_cost_ok, _validate_cost
 from throttlr.result import RateLimitResult
 
 __all__ = ["RateLimit", "by_header", "by_ip", "by_network"]
@@ -66,8 +66,15 @@ class RateLimit:
             share one counter between all routes using the same rates.
         headers: Header style, see :mod:`throttlr.headers`.
 
+    A ``cost`` function that returns an int below 1 or above the smallest limit
+    (typically from a client-controlled value) makes the dependency raise
+    ``HTTPException(400, "Invalid request cost")``: nothing is consumed and no
+    quota headers are sent. Any other return type is a ``TypeError``.
+
     With a limiter in shadow mode the dependency never raises and adds no
-    headers; the endpoint still receives the (would-be) decision.
+    headers; the endpoint still receives the (would-be) decision. For an
+    invalid cost that is a denial with ``remaining=0``: enforcement would
+    refuse the request, and nothing was counted.
 
     Note:
         Headers on admitted requests are added to FastAPI's temporary
@@ -107,6 +114,10 @@ class RateLimit:
         if self._per_route:
             key = f"{_route_id(request)}|{key}"
         cost = self._cost if isinstance(self._cost, int) else await _resolve(self._cost, request)
+        if not isinstance(self._cost, int) and not _request_cost_ok(cost, self._rates):
+            if self._limiter.shadow:
+                return self._invalid_cost()
+            raise HTTPException(status_code=400, detail="Invalid request cost")
 
         result = await self._limiter.hit(key, self._rates, cost=cost)
         if result.shadow:
@@ -122,6 +133,17 @@ class RateLimit:
             raise HTTPException(status_code=429, detail="Too Many Requests", headers=headers)
         response.headers.update(headers)
         return result
+
+    def _invalid_cost(self) -> RateLimitResult:
+        """The would-be refusal of a request with an invalid cost, in shadow mode.
+
+        The backend was not asked, so the quota is unknown: ``remaining`` is 0,
+        as in a degraded result.
+        """
+        rate = min(self._rates, key=lambda r: r.limit)
+        return RateLimitResult(
+            allowed=False, limit=rate.limit, remaining=0, reset_after=0.0, shadow=True, rate=rate
+        )
 
 
 def _route_id(request: Request) -> str:

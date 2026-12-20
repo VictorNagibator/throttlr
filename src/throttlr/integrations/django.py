@@ -27,7 +27,9 @@ Example:
         }
 
 Denied requests get a ``429`` JSON response with ``Retry-After``; admitted ones
-get the rate limit headers. The decision is in ``request.rate_limit``.
+get the rate limit headers. The decision is in ``request.rate_limit`` (``None``
+when a ``cost`` function returned an int outside ``1..smallest limit``: that
+request gets a ``400`` and consumes nothing).
 """
 
 from __future__ import annotations
@@ -46,7 +48,7 @@ from django.utils.module_loading import import_string
 
 from throttlr._ip import ip_key, validate_prefixes
 from throttlr.headers import HeaderStyle, rate_limit_headers
-from throttlr.limiter import RateSpec, _normalize_rates, _validate_cost
+from throttlr.limiter import RateSpec, _normalize_rates, _request_cost_ok, _validate_cost
 from throttlr.rate import Rate
 from throttlr.sync import SyncLimiter
 
@@ -155,11 +157,16 @@ class _Policy:
     ) -> tuple[HttpResponse | None, dict[str, str]]:
         """Decide on ``request``.
 
-        Returns the ``429`` response (or ``None`` to let the request through)
-        and the headers to add to the response the view returns.
+        Returns the ``429`` response (``400`` for an invalid request cost), or
+        ``None`` to let the request through, and the headers to add to the view's response.
         """
         key = key_prefix + self.key(request)
         cost = self.cost if isinstance(self.cost, int) else self.cost(request)
+        if not isinstance(self.cost, int) and not _request_cost_ok(cost, self.rates):
+            request.rate_limit = None  # type: ignore[attr-defined]  # nothing was counted
+            if self.limiter.limiter.shadow:
+                return None, {}
+            return JsonResponse({"detail": "Invalid request cost"}, status=400), {}
         result = self.limiter.hit(key, self.rates, cost=cost)
         request.rate_limit = result  # type: ignore[attr-defined]
         if result.shadow:

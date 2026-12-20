@@ -232,3 +232,57 @@ class TestKeys:
         assert hashed.startswith("x-api-key:")
         assert "secret" not in hashed
         assert key(self.make(env("1.2.3.4"))) == "ip:1.2.3.4"
+
+
+def _cost_from_query(request: Request) -> int:
+    return int(request.args["cost"])
+
+
+class TestInvalidRequestCost:
+    @pytest.mark.parametrize("cost", [6, 999999999, 0, -3])
+    @pytest.mark.parametrize("mode", ["decorator", "extension"])
+    def test_400_and_nothing_consumed(self, limiter: SyncLimiter, cost: int, mode: str) -> None:
+        app = Flask(__name__)
+
+        def root() -> str:
+            return "ok"
+
+        if mode == "decorator":
+            root = RateLimit(limiter, "5/minute", cost=_cost_from_query)(root)
+        else:
+            RateLimitExtension(app, limiter=limiter, rates="5/minute", cost=_cost_from_query)
+        app.get("/")(root)
+        client = app.test_client()
+        bad = client.get("/", query_string={"cost": cost}, environ_overrides=env())
+        assert bad.status_code == 400
+        assert bad.get_json() == {"detail": "Invalid request cost"}
+        assert "RateLimit" not in bad.headers
+        assert "Retry-After" not in bad.headers
+        ok = client.get("/", query_string={"cost": 5}, environ_overrides=env())
+        assert ok.status_code == 200
+
+    def test_shadow_mode_passes_uncounted(self, clock: ManualClock) -> None:
+        shadow = SyncLimiter(Limiter(MemoryBackend(clock=clock), shadow=True))
+        app = Flask(__name__)
+
+        @app.get("/")
+        @RateLimit(shadow, "5/minute", cost=_cost_from_query)
+        def root() -> str:
+            return repr(g.rate_limit)
+
+        response = app.test_client().get("/", query_string={"cost": 999}, environ_overrides=env())
+        assert response.status_code == 200
+        assert response.get_data(as_text=True) == "None"
+        assert "RateLimit" not in response.headers
+
+    def test_non_int_cost_is_a_type_error(self, limiter: SyncLimiter) -> None:
+        app = Flask(__name__)
+
+        @app.get("/")
+        @RateLimit(limiter, "5/minute", cost=lambda request: "3")  # type: ignore[arg-type,return-value]
+        def root() -> str:
+            return "ok"
+
+        app.config["PROPAGATE_EXCEPTIONS"] = True
+        with pytest.raises(TypeError):
+            app.test_client().get("/", environ_overrides=env())

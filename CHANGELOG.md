@@ -22,6 +22,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   answered hung requests and the failure policy never applied. Pass `None` for no timeout.
 - `Rate` rejects NaN and infinite periods, and `str(rate)` no longer uses an exponent
   (`1/1e-05s`), which `Rate.parse` did not accept.
+- A `cost` function that returns an int below 1 or above the smallest limit gets the
+  client a `400` in the Starlette, FastAPI, Flask and Django integrations, not a `500`.
+  Nothing is consumed, and shadow mode lets the request through.
 
 ## [0.1.2] - 2026-12-15
 

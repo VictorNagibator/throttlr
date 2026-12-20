@@ -1,4 +1,5 @@
 import asyncio
+import json
 from collections.abc import Iterator
 
 import django
@@ -188,3 +189,59 @@ class TestKeys:
         assert hashed.startswith("x-api-key:")
         assert "secret" not in hashed
         assert key(RequestFactory().get("/", REMOTE_ADDR="1.2.3.4")) == "ip:1.2.3.4"
+
+
+def _cost_from_query(request: HttpRequest) -> int:
+    return int(request.GET["cost"])
+
+
+class TestInvalidRequestCost:
+    @pytest.mark.parametrize("cost", [6, 999999999, 0, -3])
+    def test_400_and_nothing_consumed(self, cost: int) -> None:
+        limiter = SyncLimiter(Limiter(MemoryBackend(clock=ManualClock())))
+
+        @rate_limit(limiter, "5/minute", cost=_cost_from_query)
+        def view(request: HttpRequest) -> HttpResponse:
+            return HttpResponse("ok")
+
+        factory = RequestFactory()
+        bad = view(factory.get("/", {"cost": cost}))
+        assert bad.status_code == 400
+        assert json.loads(bad.content) == {"detail": "Invalid request cost"}
+        assert "RateLimit" not in bad.headers
+        assert "Retry-After" not in bad.headers
+        assert view(factory.get("/", {"cost": 5})).status_code == 200
+
+    def test_request_rate_limit_is_none(self) -> None:
+        limiter = SyncLimiter(Limiter(MemoryBackend(clock=ManualClock())))
+        seen: list[object] = []
+
+        @rate_limit(limiter, "5/minute", cost=_cost_from_query)
+        def view(request: HttpRequest) -> HttpResponse:
+            seen.append(request.rate_limit)  # type: ignore[attr-defined]
+            return HttpResponse("ok")
+
+        assert view(RequestFactory().get("/", {"cost": 1})).status_code == 200
+        assert isinstance(seen[0], RateLimitResult)
+
+    def test_shadow_mode_passes_uncounted(self) -> None:
+        shadow = SyncLimiter(Limiter(MemoryBackend(clock=ManualClock()), shadow=True))
+
+        @rate_limit(shadow, "5/minute", cost=_cost_from_query)
+        def view(request: HttpRequest) -> HttpResponse:
+            return HttpResponse(repr(request.rate_limit))  # type: ignore[attr-defined]
+
+        response = view(RequestFactory().get("/", {"cost": 999}))
+        assert response.status_code == 200
+        assert response.content == b"None"
+        assert "RateLimit" not in response.headers
+
+    def test_non_int_cost_is_a_type_error(self) -> None:
+        limiter = SyncLimiter(Limiter(MemoryBackend(clock=ManualClock())))
+
+        @rate_limit(limiter, "5/minute", cost=lambda request: "3")  # type: ignore[arg-type,return-value]
+        def view(request: HttpRequest) -> HttpResponse:
+            return HttpResponse("ok")
+
+        with pytest.raises(TypeError):
+            view(RequestFactory().get("/"))

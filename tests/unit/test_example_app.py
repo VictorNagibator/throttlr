@@ -27,6 +27,12 @@ async def test_example_app_routes() -> None:
         assert too_big.status_code == 429
         assert "Retry-After" in too_big.headers
 
+        # Client-controlled values never cause a 500.
+        for path in ("/v1/chat", "/v1/complete"):
+            for bad in ("0", "-5", "999999999", "abc"):
+                response = await client.get(path, params={"max_tokens": bad})
+                assert response.status_code in (400, 422), (path, bad)
+
         health = await client.get("/health")
         assert health.status_code == 200
         assert "RateLimit" not in health.headers

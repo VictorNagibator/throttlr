@@ -8,6 +8,16 @@ and the view can read the decision. The key functions are the same as for
 IPv6 clients by their `/64`), `by_network` and `by_header`. In shadow mode,
 every request goes through without headers.
 
+## Cost from the request
+
+`cost` may be a function of the request. If it returns an int below 1 or above
+the smallest limit (typically a client-controlled value), the request gets a
+`400` with `{"detail": "Invalid request cost"}`: nothing is consumed, and no
+quota headers or `Retry-After` are sent. `flask.g.rate_limit` and Django's
+`request.rate_limit` are `None` in that case. A non-int return value is still
+a `TypeError`. In shadow mode the request passes untouched and is not counted
+(`rate_limit` is `None` too).
+
 ## Flask
 
 Install the extra: `pip install "throttlr[flask]"`.

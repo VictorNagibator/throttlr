@@ -234,6 +234,16 @@ Returning "denied" would make the client retry forever.
 **Decision.** `Limiter` raises `ValueError` when `cost` exceeds the smallest
 rate's limit, or is not a positive integer.
 
+**Consequences.** A cost computed from an HTTP request is client-controlled,
+so a `ValueError` there would be a `500` any client can trigger. The HTTP
+integrations therefore check a cost that came from a callable *before*
+calling `hit()`: an int outside `1..smallest limit` is a `400` ("Invalid
+request cost") that consumes nothing and sends no quota headers; a non-int is
+still a `TypeError` (a bug in the callable). `ValueError` is deliberately not
+caught around `hit()`, which would also hide an invalid key. In shadow mode
+(D7) the request passes untouched and is not counted. Fixed costs are still
+validated at startup and direct `Limiter` calls are unchanged.
+
 ## D11. Python algorithms are the reference, Lua scripts are checked against them
 
 **Context.** Every algorithm exists twice: in Python (memory backend) and in

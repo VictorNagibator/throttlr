@@ -117,3 +117,41 @@ def test_invalid_configuration_fails_at_startup(limiter: Limiter) -> None:
 
     with pytest.raises(ValueError, match="could never pass"):
         RateLimitMiddleware(inner, limiter=limiter, rates="2/minute", cost=3)
+
+
+def cost_from_query(request: Request) -> int:
+    return int(request.query_params["cost"])
+
+
+@pytest.mark.parametrize("cost", [6, 999999999, 0, -3])
+async def test_middleware_invalid_request_cost_is_400_and_consumes_nothing(
+    limiter: Limiter, cost: int
+) -> None:
+    app = make_app(limiter, rates="5/minute", cost=cost_from_query)
+    async with client_for(app) as client:
+        bad = await client.get("/", params={"cost": cost})
+        assert bad.status_code == 400
+        assert bad.json() == {"detail": "Invalid request cost"}
+        assert "RateLimit" not in bad.headers
+        assert "RateLimit-Policy" not in bad.headers
+        assert "Retry-After" not in bad.headers
+        # Nothing was consumed: the whole quota is still there.
+        assert (await client.get("/", params={"cost": 5})).status_code == 200
+
+
+async def test_middleware_invalid_request_cost_in_shadow_mode_passes() -> None:
+    limiter = Limiter(MemoryBackend(clock=ManualClock()), shadow=True)
+    app = make_app(limiter, rates="5/minute", cost=cost_from_query)
+    async with client_for(app) as client:
+        response = await client.get("/", params={"cost": 999})
+        assert response.status_code == 200
+        assert "RateLimit" not in response.headers
+        # Not counted: a full-quota request is still admitted without a would-be denial.
+        assert (await limiter.peek("ip:10.0.0.1", "5/minute", cost=5)).remaining == 5
+
+
+async def test_middleware_non_int_cost_is_a_type_error(limiter: Limiter) -> None:
+    app = make_app(limiter, rates="5/minute", cost=lambda request: "3")
+    async with client_for(app) as client:
+        with pytest.raises(TypeError):
+            await client.get("/")
