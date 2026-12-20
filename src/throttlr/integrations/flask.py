@@ -155,7 +155,7 @@ class _Policy:
         """
         key = key_prefix + self.key(request)
         cost = self.cost if isinstance(self.cost, int) else self.cost(request)
-        if not isinstance(self.cost, int) and not _request_cost_ok(cost, self.rates):
+        if not _request_cost_ok(cost, self.rates):
             g.rate_limit = None  # nothing was counted
             if self.limiter.limiter.shadow:
                 return None

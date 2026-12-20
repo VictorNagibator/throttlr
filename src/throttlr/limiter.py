@@ -642,9 +642,11 @@ def _request_cost_ok(cost: int, rates: Sequence[Rate]) -> bool:
     :func:`_validate_cost` (a ``500``). A non-int is still a ``TypeError``: the
     cost function is buggy, not the client.
     """
-    if isinstance(cost, bool) or not isinstance(cost, int):
-        raise TypeError(f"cost must be an int, got {type(cost).__name__}")
-    return 1 <= cost <= min(rate.limit for rate in rates)
+    try:
+        _validate_cost(cost, rates)
+    except ValueError:
+        return False
+    return True
 
 
 def _combine(results: Sequence[RateLimitResult]) -> RateLimitResult:
