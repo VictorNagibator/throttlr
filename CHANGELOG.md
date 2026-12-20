@@ -28,6 +28,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - `SyncLimiter.close()` no longer leaves other threads blocked forever on calls in flight:
   they are cancelled and raise `RuntimeError`. New `timeout` argument (5 seconds by
   default), so that a stuck backend cannot block `close()` either.
+- The `redis` extra requires redis-py 5.0.1 (`aclose()` is missing in 5.0.0) and the
+  `opentelemetry` extra requires version 1.30 (the metrics hook failed on older ones).
 
 ## [0.1.2] - 2026-12-15
 
