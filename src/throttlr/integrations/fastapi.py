@@ -25,8 +25,10 @@ Example:
 Only Starlette is needed at runtime; FastAPI resolves the dependency itself.
 """
 
-from __future__ import annotations
-
+# No ``from __future__ import annotations`` here, on purpose: FastAPI 0.115.2
+# to 0.123.5 does not resolve string annotations on a callable instance (it
+# has no ``__globals__``), so ``request`` and ``response`` of
+# ``RateLimit.__call__`` would be taken for query parameters (422 on every route).
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import Response
