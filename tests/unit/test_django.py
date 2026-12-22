@@ -21,6 +21,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.test import Client, RequestFactory, override_settings
 from django.urls import path, re_path
+from django.views import View
 
 from throttlr import Limiter, ManualClock, MemoryBackend, RateLimitResult, SyncLimiter
 from throttlr.integrations.django import (
@@ -52,6 +53,11 @@ async def limited_async(request: HttpRequest) -> HttpResponse:
     return HttpResponse("async")
 
 
+class AsyncView(View):
+    async def get(self, request: HttpRequest) -> HttpResponse:
+        return HttpResponse("async class")
+
+
 def plain(request: HttpRequest) -> HttpResponse:
     return HttpResponse("plain")
 
@@ -60,6 +66,7 @@ urlpatterns = [
     path("items/<int:pk>/", limited),
     path("quota/", quota),
     path("async/", limited_async),
+    path("async-class/", rate_limit(LIMITER, "1/minute")(AsyncView.as_view())),
     path("plain/", plain),
     path("health/", plain),
 ]
@@ -122,6 +129,11 @@ class TestDecorator:
         c = client()
         assert c.get("/async/").content == b"async"
         assert c.get("/async/").status_code == 429
+
+    def test_async_class_based_views(self) -> None:
+        c = client()
+        assert c.get("/async-class/").content == b"async class"
+        assert c.get("/async-class/").status_code == 429
 
     def test_shared_counter_without_per_route(self) -> None:
         @rate_limit(LIMITER, "1/minute", per_route=False)

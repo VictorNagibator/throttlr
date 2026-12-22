@@ -35,11 +35,10 @@ request gets a ``400`` and consumes nothing).
 from __future__ import annotations
 
 import functools
-import inspect
 from collections.abc import Callable
 from typing import Any, TypeAlias, TypeVar
 
-from asgiref.sync import sync_to_async
+from asgiref.sync import iscoroutinefunction, sync_to_async
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse, JsonResponse
@@ -176,7 +175,9 @@ def rate_limit(
         return _check(policy, request, _route_id(request) + "|" if per_route else "")
 
     def decorator(view: F) -> F:
-        if inspect.iscoroutinefunction(view):
+        # asgiref's version: before Python 3.12, inspect does not see the mark that
+        # Django puts on `as_view()` of a class with async handlers.
+        if iscoroutinefunction(view):
 
             @functools.wraps(view)
             async def async_wrapper(
