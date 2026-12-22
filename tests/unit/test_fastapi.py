@@ -405,3 +405,10 @@ async def test_head_shares_the_counter_of_get(limiter: Limiter) -> None:
     async with client_for(app) as client:
         assert (await client.get("/")).status_code == 200
         assert (await client.head("/")).status_code == 429
+
+
+def test_invalid_options_fail_at_startup(limiter: Limiter) -> None:
+    with pytest.raises(ValueError, match="headers must be"):
+        RateLimit(limiter, "1/minute", headers="IETF")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="cost must be an int"):
+        RateLimit(limiter, "1/minute", cost=1.5)  # type: ignore[arg-type]
