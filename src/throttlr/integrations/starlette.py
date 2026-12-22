@@ -116,6 +116,10 @@ def by_header(name: str, *, fallback: KeyFunc = by_ip) -> KeyFunc:
     visible to anyone who can list Redis keys or read its logs, and API keys
     are secrets.
 
+    The value is not checked. Unless something in front of the limit rejects
+    unknown keys, a client can send a new one with every request to get a
+    fresh quota: add a limit by :func:`by_ip` as well.
+
     Args:
         name: Header name, case-insensitive (e.g. ``"X-API-Key"``).
         fallback: Used when the header is missing. Defaults to :func:`by_ip`,

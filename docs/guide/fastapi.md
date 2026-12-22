@@ -101,6 +101,13 @@ typically an API key. The value is **hashed** before it becomes part of a
 storage key, since keys are visible to anyone who can list Redis keys, and API
 keys are secrets. Requests without the header fall back to `by_ip`.
 
+!!! warning "`by_header` trusts the header"
+    The limit does not know which API keys exist. If unknown keys reach it, a
+    client can send a random one with every request and get a fresh quota each
+    time. Reject unknown keys before the limit (in a gateway or an outer
+    middleware), or add a second limit by IP, such as the global middleware
+    above.
+
 Your own function works the same way:
 
 ```python
