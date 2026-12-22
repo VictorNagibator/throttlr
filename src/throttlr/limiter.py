@@ -380,7 +380,10 @@ class Limiter:
             cost: Cost of each call.
 
         Raises:
-            TypeError: At decoration time, if the function is not ``async``.
+            TypeError: At decoration time, if the function is not ``async`` or
+                ``key`` is neither a string nor callable.
+            ValueError: At decoration time, if a fixed ``key``, a rate or the
+                cost is invalid.
             RateLimitExceeded: At call time, if the limit is exceeded (never
                 in shadow mode).
 
@@ -393,6 +396,8 @@ class Limiter:
         # on the first request in production.
         normalized = _normalize_rates(rates)
         _validate_cost(cost, normalized)
+        if key is not None and not callable(key):
+            _validate_key(key)
 
         def decorator(func: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
             if not inspect.iscoroutinefunction(func):
@@ -417,17 +422,7 @@ class Limiter:
     # ------------------------------------------------------------------
     def _checks(self, key: str, rates: Sequence[RateSpec], cost: int) -> list[Check]:
         """Validate the arguments of a call and build its checks."""
-        if not isinstance(key, str):
-            # Without this, an int user id fails deep inside with
-            # "'int' object is not subscriptable".
-            raise TypeError(f"key must be a str, got {type(key).__name__}")
-        if not key:
-            raise ValueError("key must be a non-empty string")
-        if key[0] == "}":
-            # "<prefix>:{}..." would be an empty hash tag: Redis Cluster would
-            # hash each storage key whole, scattering the rates of one call
-            # over several slots.
-            raise ValueError(f"key must not start with '}}', got {key!r}")
+        _validate_key(key)
         normalized = _normalize_rates(rates)
         _validate_cost(cost, normalized)
         return [Check(self._storage_key(key, rate), rate) for rate in normalized]
@@ -619,6 +614,21 @@ def _normalize_rates(specs: Sequence[RateSpec]) -> tuple[Rate, ...]:
     if not rates:
         raise ValueError("at least one rate is required")
     return tuple(dict.fromkeys(rates))
+
+
+def _validate_key(key: str) -> None:
+    """Reject keys that no backend could store correctly."""
+    if not isinstance(key, str):
+        # Without this, an int user id fails deep inside with
+        # "'int' object is not subscriptable".
+        raise TypeError(f"key must be a str, got {type(key).__name__}")
+    if not key:
+        raise ValueError("key must be a non-empty string")
+    if key[0] == "}":
+        # "<prefix>:{}..." would be an empty hash tag: Redis Cluster would
+        # hash each storage key whole, scattering the rates of one call
+        # over several slots.
+        raise ValueError(f"key must not start with '}}', got {key!r}")
 
 
 def _validate_cost(cost: int, rates: Sequence[Rate]) -> None:

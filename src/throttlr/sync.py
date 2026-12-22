@@ -41,7 +41,7 @@ from typing import Any, ParamSpec, TypeVar
 
 from throttlr.backends.memory import MemoryBackend
 from throttlr.exceptions import RateLimitExceeded
-from throttlr.limiter import Limiter, RateSpec, _normalize_rates, _validate_cost
+from throttlr.limiter import Limiter, RateSpec, _normalize_rates, _validate_cost, _validate_key
 from throttlr.reservation import Reservation
 from throttlr.result import RateLimitResult
 
@@ -174,6 +174,8 @@ class SyncLimiter:
         """
         normalized = _normalize_rates(rates)
         _validate_cost(cost, normalized)
+        if key is not None and not callable(key):
+            _validate_key(key)
 
         def decorator(func: Callable[P, R]) -> Callable[P, R]:
             if inspect.iscoroutinefunction(func):
