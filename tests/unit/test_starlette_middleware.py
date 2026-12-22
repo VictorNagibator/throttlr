@@ -91,6 +91,26 @@ async def test_dynamic_cost(limiter: Limiter) -> None:
         assert (await client.get("/", headers={"x-cost": "2"})).status_code == 200
 
 
+async def test_cost_from_the_body_leaves_it_to_the_application(limiter: Limiter) -> None:
+    async def body_size(request: Request) -> int:
+        return len(await request.body())
+
+    async def echo(request: Request) -> PlainTextResponse:
+        return PlainTextResponse(await request.body())
+
+    async def chunks() -> AsyncIterator[bytes]:
+        yield b"abc"
+        yield b"def"
+
+    app = Starlette(routes=[Route("/", echo, methods=["POST"])])
+    app.add_middleware(RateLimitMiddleware, limiter=limiter, rates="10/minute", cost=body_size)
+    async with client_for(app) as client:
+        response = await client.post("/", content=chunks())
+        assert response.text == "abcdef"
+        assert response.headers["RateLimit"].startswith('"10/m";r=4')
+        assert (await client.post("/", content=b"12345")).status_code == 429
+
+
 async def test_route_level_headers_take_precedence(limiter: Limiter) -> None:
     app = FastAPI()
 

@@ -28,6 +28,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   (`TypeError`), instead of failing on every request.
 - `limit(key=...)` rejects a key that is neither a string nor callable when the function is
   decorated. It was ignored, so all callers shared one limit.
+- A `key` or `cost` function of the Starlette middleware can read the request body. It
+  failed with a `RuntimeError`; the application still receives the body.
 
 ## [0.1.3] - 2026-12-21
 
