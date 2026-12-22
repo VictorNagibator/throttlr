@@ -19,6 +19,7 @@ Example:
 from __future__ import annotations
 
 import inspect
+from collections import deque
 from collections.abc import Awaitable, Callable
 from typing import TypeAlias, TypeVar
 
@@ -141,6 +142,30 @@ async def _resolve(func: Callable[[Request], T | Awaitable[T]], request: Request
 # ----------------------------------------------------------------------------
 # Middleware
 # ----------------------------------------------------------------------------
+class _ReplayableReceive:
+    """An ASGI ``receive`` that gives back the messages read before the app ran.
+
+    A ``key`` or ``cost`` function may read the body, but ASGI delivers it only
+    once: without the replay the application would wait for it forever.
+    """
+
+    __slots__ = ("_receive", "_recorded")
+
+    def __init__(self, receive: Receive) -> None:
+        self._receive = receive
+        self._recorded: deque[Message] = deque()
+
+    async def record(self) -> Message:
+        """Receive a message for the limiter and keep it for the application."""
+        message = await self._receive()
+        self._recorded.append(message)
+        return message
+
+    async def __call__(self) -> Message:
+        """Receive a message for the application: the recorded ones first."""
+        return self._recorded.popleft() if self._recorded else await self._receive()
+
+
 class RateLimitMiddleware:
     """Pure ASGI middleware that applies one limit to every HTTP request.
 
@@ -155,7 +180,9 @@ class RateLimitMiddleware:
         limiter: The limiter to use.
         rates: Rate specification, e.g. ``"100/minute"`` or ``"10/s; 1000/day"``.
         key: Key function. Defaults to :func:`by_ip`.
-        cost: Fixed cost, or a function computing it from the request.
+        cost: Fixed cost, or a function computing it from the request. It may
+            read the body, which is then held in memory and passed on to the
+            application; ``Content-Length`` is cheaper if the size is enough.
         exempt: Optional predicate, sync or async; matching requests are not limited
             (health checks, metrics endpoints...).
         headers: Header style, see :mod:`throttlr.headers`.
@@ -195,7 +222,9 @@ class RateLimitMiddleware:
             await self._app(scope, receive, send)
             return
 
-        request = Request(scope)
+        replay = _ReplayableReceive(receive)
+        request = Request(scope, replay.record)
+        receive = replay
         if self._exempt is not None and await _resolve(self._exempt, request):
             await self._app(scope, receive, send)
             return
