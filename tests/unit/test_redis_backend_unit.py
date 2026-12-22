@@ -1,9 +1,12 @@
 """RedisBackend behaviour that needs no running Redis server."""
 
+import asyncio
 from typing import Any
 
 import pytest
 from redis.asyncio import Redis, RedisCluster
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
 
 import throttlr.backends
 from throttlr import BackendError, Limiter, ManualClock, Rate
@@ -26,7 +29,8 @@ class CustomAlgorithm:
 
 def unreachable_client() -> Redis:
     # Port 1 is reserved and closed: connecting fails immediately.
-    return Redis(host="127.0.0.1", port=1, socket_connect_timeout=0.5)
+    # Without retries, which redis-py spreads over several seconds.
+    return Redis(host="127.0.0.1", port=1, socket_connect_timeout=0.5, retry=Retry(NoBackoff(), 0))
 
 
 def test_lazy_export() -> None:
@@ -115,6 +119,46 @@ def test_from_url_takes_a_clear_pattern() -> None:
     backend = RedisBackend.from_url("redis://localhost:6379/0", clear_pattern="app:*")
     assert backend._clear_pattern == "app:*"
     assert "clear_pattern" not in _kwargs(backend._client, cluster=False)
+
+
+async def _scripts_sent(**client_kwargs: Any) -> int:
+    """Hit a server that never answers a script; count how often it was asked."""
+    sent = 0
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        nonlocal sent
+        while header := await reader.readline():
+            parts = []
+            for _ in range(int(header[1:])):
+                size = int((await reader.readline())[1:])
+                parts.append((await reader.readexactly(size + 2))[:-2])
+            if parts[0] == b"EVALSHA":
+                sent += 1
+            elif parts[0] == b"HELLO":
+                writer.write(b"-ERR unknown command 'HELLO'\r\n")
+            else:
+                writer.write(b"+OK\r\n")
+        writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    url = f"redis://127.0.0.1:{port}/0?socket_timeout=0.05"
+    try:
+        async with RedisBackend.from_url(url, **client_kwargs) as backend:
+            with pytest.raises(BackendError):
+                await Limiter(backend).hit("u", "1/s")
+    finally:
+        server.close()
+    return sent
+
+
+async def test_from_url_does_not_retry_a_script_whose_reply_was_lost() -> None:
+    assert await _scripts_sent() == 1
+
+
+async def test_from_url_keeps_the_callers_retry() -> None:
+    # redis-py 5 retries a timeout only with retry_on_timeout.
+    assert await _scripts_sent(retry=Retry(NoBackoff(), 2), retry_on_timeout=True) == 3
 
 
 def _kwargs(client: Redis | RedisCluster, cluster: bool) -> dict[str, object]:

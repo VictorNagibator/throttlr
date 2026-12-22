@@ -29,6 +29,8 @@ from typing import Any, NamedTuple
 from urllib.parse import parse_qs, urlsplit
 
 from redis.asyncio import Redis, RedisCluster
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
 from redis.client import NEVER_DECODE
 from redis.exceptions import NoScriptError, RedisClusterException, RedisError
 
@@ -81,6 +83,9 @@ def _load_script_source(algorithm_name: str) -> str:
 
 _DEFAULT_TIMEOUT = 5.0  # seconds; what redis-py 8.2 uses
 
+# Options of redis-py that control how a failed command is retried.
+_RETRY_OPTIONS = frozenset({"retry", "retry_on_timeout", "retry_on_error"})
+
 
 class RedisBackend:
     """Distributed storage on Redis.
@@ -125,6 +130,14 @@ class RedisBackend:
 
             pool = BlockingConnectionPool.from_url(url, max_connections=50, timeout=1)
             backend = RedisBackend(Redis(connection_pool=pool))
+
+    Warning:
+        ``Redis(host=...)`` retries failed commands by default since redis-py 6
+        (10 times in 8.2). If only the *reply* was lost, each retry charges the
+        request again, and during an outage the failure policy waits for all
+        of them. Turn it off for a client you build this way:
+        ``Redis(host=..., retry=Retry(NoBackoff(), 0))``. :meth:`from_url` and
+        a client built from a connection pool do not retry.
     """
 
     __slots__ = ("_clear_pattern", "_client", "_clock", "_owns_client", "_scripts")
@@ -175,15 +188,23 @@ class RedisBackend:
                 ``socket_timeout`` set, redis-py chooses the connect timeout:
                 the same value before version 8, its own 5 seconds since.
                 ``None`` for both disables them.
+                Failed commands are not retried, unless you pass ``retry``,
+                ``retry_on_error`` or ``retry_on_timeout``: see the warning in
+                the class docstring. A cluster client keeps redis-py's own
+                retries, which it needs to follow a failover.
         """
         # redis-py applies URL query options over keyword arguments, so a
         # default here never overrides an explicit value in the URL.
-        in_url = "socket_timeout" in parse_qs(urlsplit(url).query)
-        if not in_url and client_kwargs.get("socket_timeout") is None:
+        in_url = parse_qs(urlsplit(url).query)
+        if "socket_timeout" not in in_url and client_kwargs.get("socket_timeout") is None:
             # Not with a socket_timeout of the caller's: redis-py 5 to 7 uses
             # it for connecting too, and 5 s here would silently replace it.
             client_kwargs.setdefault("socket_connect_timeout", _DEFAULT_TIMEOUT)
         client_kwargs.setdefault("socket_timeout", _DEFAULT_TIMEOUT)
+        if not cluster and _RETRY_OPTIONS.isdisjoint([*client_kwargs, *in_url]):
+            # What redis-py does here today, but its default for Redis(...) has
+            # changed before, and a retried script may charge twice.
+            client_kwargs["retry"] = Retry(NoBackoff(), 0)
         client: Redis | RedisCluster = (
             RedisCluster.from_url(url, **client_kwargs)
             if cluster
