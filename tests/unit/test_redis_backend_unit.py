@@ -134,8 +134,6 @@ async def _scripts_sent(**client_kwargs: Any) -> int:
                 parts.append((await reader.readexactly(size + 2))[:-2])
             if parts[0] == b"EVALSHA":
                 sent += 1
-            elif parts[0] == b"HELLO":
-                writer.write(b"-ERR unknown command 'HELLO'\r\n")
             else:
                 writer.write(b"+OK\r\n")
         writer.close()
@@ -144,7 +142,8 @@ async def _scripts_sent(**client_kwargs: Any) -> int:
     port = server.sockets[0].getsockname()[1]
     url = f"redis://127.0.0.1:{port}/0?socket_timeout=0.05"
     try:
-        async with RedisBackend.from_url(url, **client_kwargs) as backend:
+        # RESP2 needs no HELLO, whose reply the fake server would have to build.
+        async with RedisBackend.from_url(url, protocol=2, **client_kwargs) as backend:
             with pytest.raises(BackendError):
                 await Limiter(backend).hit("u", "1/s")
     finally:
