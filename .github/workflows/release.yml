@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a tag like v0.1.0 builds the package, publishes it to PyPI and
+# Pushing a tag like v0.1.0 runs the full CI, then builds the package, publishes it to PyPI and
 # creates a GitHub release with the matching CHANGELOG section.
 on:
   push:
@@ -10,7 +10,13 @@ permissions:
   contents: read
 
 jobs:
+  # A release cannot be taken back, so nothing is built until the tagged commit
+  # has passed every check, including the Redis tests.
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   build:
+    needs: ci
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -48,7 +54,7 @@ jobs:
         with:
           name: dist
           path: dist/
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: pypa/gh-action-pypi-publish@v1.14.3
 
   github-release:
     needs: publish
