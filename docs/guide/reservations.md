@@ -51,6 +51,16 @@ whether it already was. A second `commit()` or `cancel()` started while the
 first is still waiting for the backend raises `RuntimeError` instead of
 applying the correction twice.
 
+!!! warning "Retrying a failed commit"
+    A `commit()` that raises `BackendError` leaves the reservation open. The
+    error does not always mean that nothing happened: after a timeout, Redis
+    may have applied the correction and only the reply was lost. A second
+    `commit()` then applies it twice, so a refund returns too much. The same
+    goes for a commit that was cancelled. If exceeding the budget is worse than
+    losing a refund, do not retry when `actual` is below the estimate: the
+    estimate stays charged. If the actual cost is above it, a retry can only
+    overcharge.
+
 A reservation that is never committed, because the handler crashed, keeps its
 estimate. That errs on the side of the budget.
 
@@ -92,4 +102,4 @@ any `cost`.
 - When the backend is down and the [failure policy](failures.md) admits the
   request, nothing was charged, so `commit()` does nothing. A `commit()` that
   fails because of the backend always raises, since the policy only decides
-  admissions; you can commit again.
+  admissions; the reservation stays open (see the warning above on retrying).

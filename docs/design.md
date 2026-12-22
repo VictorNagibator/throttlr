@@ -86,6 +86,12 @@ atomically across all rates and always commit:
 * `charged_at` must be in the backend's own time (Redis server time), so
   `Backend.apply` returns it alongside the results (`Outcome.now`).
 
+A correction is not idempotent. If its reply is lost, the caller cannot tell
+whether it was applied, and a retried `commit` may apply it twice. Preventing
+that needs a marker per reservation next to the state, written by the same
+script: another key and another write for every commit, to cover a rare
+failure. The guide documents the risk instead.
+
 Token bucket and GCRA trade exactness for constant state. A refund returns
 tokens even if the refill would have topped the bucket up in the meantime,
 so after an idle stretch a client can burst by up to the refunded amount

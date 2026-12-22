@@ -134,7 +134,9 @@ class Reservation:
                 ``cancel`` of it is still in progress.
             BackendError: If the storage fails, whatever the failure policy
                 (it decides admissions, and a commit is not one). The
-                reservation stays open, so the commit can be retried.
+                reservation stays open, so the commit can be retried. If only
+                the reply was lost (a timeout), the correction was applied and
+                a retry applies it again: see the reservations guide.
         """
         if isinstance(actual, bool) or not isinstance(actual, int):
             raise TypeError(f"actual must be an int, got {type(actual).__name__}")
