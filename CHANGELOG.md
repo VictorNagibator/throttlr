@@ -14,6 +14,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - A Django view behind an empty pattern (`re_path("", view)`) no longer gets a new counter
   for every URL. Counters of views with an empty pattern, such as `path("", home)`, start
   over once after the upgrade.
+- The Django `rate_limit` decorator works on async class-based views on Python 3.10 and
+  3.11, where every request failed with an `AttributeError`.
 
 ## [0.1.3] - 2026-12-21
 
