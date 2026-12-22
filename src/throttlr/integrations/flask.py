@@ -37,7 +37,7 @@ from typing import Any, TypeAlias, TypeVar
 
 from flask import Flask, Request, Response, after_this_request, g, jsonify, request
 
-from throttlr._http import Answer, SyncPolicy, add_missing, header_key
+from throttlr._http import Answer, SyncPolicy, add_missing, header_key, route_method
 from throttlr._ip import ip_key, validate_prefixes
 from throttlr.headers import HeaderStyle
 from throttlr.limiter import RateSpec, _normalize_rates
@@ -200,7 +200,7 @@ class RateLimit:
 def _route_id() -> str:
     """``METHOD /url/<rule>`` of the matched rule, or the raw path as a fallback."""
     rule = request.url_rule.rule if request.url_rule is not None else request.path
-    return f"{request.method} {rule}"
+    return f"{route_method(request.method)} {rule}"
 
 
 # ----------------------------------------------------------------------------

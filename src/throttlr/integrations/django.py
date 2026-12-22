@@ -45,7 +45,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.utils.module_loading import import_string
 
-from throttlr._http import SyncPolicy, add_missing, header_key
+from throttlr._http import SyncPolicy, add_missing, header_key, route_method
 from throttlr._ip import ip_key, validate_prefixes
 from throttlr.headers import HeaderStyle
 from throttlr.limiter import RateSpec, _normalize_rates
@@ -213,7 +213,7 @@ def _route_id(request: HttpRequest) -> str:
     """``METHOD pattern`` of the resolved URL, or the raw path as a fallback."""
     match = request.resolver_match
     route = match.route if match is not None and match.route else request.path
-    return f"{request.method} {route}"
+    return f"{route_method(request.method or '')} {route}"
 
 
 # ----------------------------------------------------------------------------

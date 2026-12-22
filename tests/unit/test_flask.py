@@ -77,6 +77,18 @@ class TestDecorator:
         assert client.get("/users/2", environ_base=env("2.2.2.2")).status_code == 200
         assert client.get("/other", environ_base=env("1.1.1.1")).status_code == 200
 
+    def test_head_shares_the_counter_of_get(self, limiter: SyncLimiter) -> None:
+        app = Flask(__name__)
+
+        @app.get("/")
+        @RateLimit(limiter, "1/minute")
+        def root() -> str:
+            return "ok"
+
+        client = app.test_client()
+        assert client.get("/").status_code == 200
+        assert client.head("/").status_code == 429
+
     def test_shared_counter_without_per_route(self, limiter: SyncLimiter) -> None:
         app = Flask(__name__)
         limit = RateLimit(limiter, "1/minute", per_route=False)

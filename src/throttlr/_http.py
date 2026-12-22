@@ -18,9 +18,11 @@ from throttlr.rate import Rate
 from throttlr.result import RateLimitResult
 from throttlr.sync import SyncLimiter
 
-__all__ = ["Answer", "HttpPolicy", "SyncPolicy", "add_missing", "header_key"]
+__all__ = ["Answer", "HttpPolicy", "SyncPolicy", "add_missing", "header_key", "route_method"]
 
 RequestT = TypeVar("RequestT")
+
+_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"})
 
 
 class Answer(NamedTuple):
@@ -128,3 +130,15 @@ def header_key(name: str, value: str) -> str:
     """Limiter key for a header value, hashed: the value is often a secret."""
     digest = hashlib.sha256(value.encode()).hexdigest()[:32]
     return f"{name.lower()}:{digest}"
+
+
+def route_method(method: str) -> str:
+    """The method as it appears in a per-route key, from a bounded set.
+
+    The client chooses the method, and a Django view accepts any by default,
+    so a key with the raw value would give a fresh quota for every invented
+    one. ``HEAD`` runs the same view as ``GET`` and shares its counter.
+    """
+    if method == "HEAD":
+        return "GET"
+    return method if method in _METHODS else "OTHER"
