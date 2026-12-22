@@ -94,6 +94,13 @@ class TestDecorator:
         assert client("1.1.1.1").get("/items/2/").status_code == 429
         assert client("2.2.2.2").get("/items/2/").status_code == 200
 
+    def test_the_method_does_not_give_a_fresh_quota(self) -> None:
+        c = client()
+        assert c.get("/items/1/").status_code == 200
+        assert c.head("/items/1/").status_code == 429
+        assert c.generic("FOO", "/items/1/").status_code == 200
+        assert c.generic("BAR", "/items/1/").status_code == 429
+
     def test_the_view_sees_the_decision(self) -> None:
         response = client().get("/quota/")
         assert response.json() == {"remaining": 4}

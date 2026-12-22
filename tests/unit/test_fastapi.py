@@ -391,3 +391,17 @@ async def test_non_int_request_cost_is_a_type_error(limiter: Limiter) -> None:
     async with client_for(app) as client:
         with pytest.raises(TypeError):
             await client.get("/c")
+
+
+async def test_head_shares_the_counter_of_get(limiter: Limiter) -> None:
+    app = FastAPI()
+
+    @app.api_route(
+        "/", methods=["GET", "HEAD"], dependencies=[Depends(RateLimit(limiter, "1/minute"))]
+    )
+    async def root() -> str:
+        return "ok"
+
+    async with client_for(app) as client:
+        assert (await client.get("/")).status_code == 200
+        assert (await client.head("/")).status_code == 429

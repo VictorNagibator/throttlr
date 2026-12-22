@@ -50,7 +50,7 @@ def generate() -> dict[str, int]:
 counter, keyed by method and URL rule (`GET /users/<int:id>`), unless
 `per_route=False`. [`RateLimitExtension`][throttlr.integrations.flask.RateLimitExtension]
 also supports application factories: create it without an app and call
-`init_app(app)` later. When both apply to a request, the view's limit sets the
+`init_app(app)` later. `HEAD` requests count as `GET`. When both apply to a request, the view's limit sets the
 headers.
 
 Behind a reverse proxy, `request.remote_addr` is the proxy's address. Wrap
@@ -87,7 +87,11 @@ def generate(request):
 ```
 
 Each view has its own counter, keyed by method and URL pattern
-(`GET users/<int:pk>/`), unless `per_route=False`. Async views work too: the
+(`GET users/<int:pk>/`), unless `per_route=False`. `HEAD` requests count as
+`GET`, and all non-standard methods share one counter. A Django view accepts
+every method unless told otherwise, and each standard one has its own counter,
+so restrict the view with `@require_GET` or `@require_http_methods`, placed
+above `@rate_limit`. Async views work too: the
 limiter is called in a worker thread, so the event loop is not blocked.
 
 One limit for every request, with

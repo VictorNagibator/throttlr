@@ -117,7 +117,8 @@ RateLimit(limiter, "100/minute", key=by_user)
 By default every route using `RateLimit` has its own counter, keyed by the
 method and the path **template**: `GET /users/{id}`, so all users share one
 route limit rather than one per URL. Pass `per_route=False` to share one
-counter between every route that uses the same rates.
+counter between every route that uses the same rates. `HEAD` requests count as
+`GET`.
 
 The template includes the prefix given to `include_router`, at any nesting
 depth, so `/users/{id}` and `/orders/{id}` never share a counter. Routes of a

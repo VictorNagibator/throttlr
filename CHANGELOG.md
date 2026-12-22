@@ -6,6 +6,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Per-route limits can no longer be escaped by changing the HTTP method. A Django view
+  accepts any method by default, and every invented one got a fresh quota: they now share
+  one counter. `HEAD` counts as `GET` in the Django, Flask and FastAPI integrations.
+
 ## [0.1.3] - 2026-12-21
 
 ### Fixed

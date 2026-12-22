@@ -36,7 +36,7 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import Response
 
-from throttlr._http import HttpPolicy
+from throttlr._http import HttpPolicy, route_method
 from throttlr.headers import HeaderStyle
 from throttlr.integrations.starlette import (
     CostFunc,
@@ -149,11 +149,12 @@ def _route_id(request: Request) -> str:
     application, whose routes do not know where they are mounted.
     """
     scope = request.scope
+    method = route_method(request.method)
     path = getattr(scope.get("route"), "path", None)
     # An empty path is a template too: `@router.get("")` under a router prefix.
     if path is None:
-        return f"{request.method} {request.url.path}"
-    return f"{request.method} {_mounted_handler(scope)}{_include_prefix(scope)}{path}"
+        return f"{method} {request.url.path}"
+    return f"{method} {_mounted_handler(scope)}{_include_prefix(scope)}{path}"
 
 
 def _include_prefix(scope: Mapping[str, Any]) -> str:
