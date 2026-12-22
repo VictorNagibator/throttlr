@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import ipaddress
 import logging
 
@@ -53,6 +54,15 @@ def ip_key(host: str | None, *, ipv4_prefix: int = 32, ipv6_prefix: int = 64) ->
                 "proxy the server does not trust?"
             )
         return "ip:unknown"
+    return _address_key(host, ipv4_prefix, ipv6_prefix)
+
+
+# Parsing an IPv6 address and its network took longer than the whole hit on the
+# memory backend, and clients send many requests from one address. Bounded, so
+# a flood of distinct addresses only costs the parsing it cost before.
+@functools.lru_cache(maxsize=4096)
+def _address_key(host: str, ipv4_prefix: int, ipv6_prefix: int) -> str:
+    """Compute the key of :func:`ip_key` for a host that is not empty."""
     try:
         address = ipaddress.ip_address(host.split("%", 1)[0])  # drop an IPv6 zone id
     except ValueError:
