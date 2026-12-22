@@ -58,4 +58,4 @@ Without Redis these tests **skip silently**, so a green local run says nothing a
 
 ## Releases
 
-Pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`, which publishes to PyPI (irreversible) and creates the GitHub release. The tag must match `__version__` in `src/throttlr/__init__.py`, the only place the version is set, and `CHANGELOG.md` must have a `## [X.Y.Z]` section, which becomes the release notes.
+Pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`, which runs the whole CI, publishes to PyPI (irreversible) and creates the GitHub release. The tag must match `__version__` in `src/throttlr/__init__.py`, the only place the version is set, and `CHANGELOG.md` must have a `## [X.Y.Z]` section, which becomes the release notes.
