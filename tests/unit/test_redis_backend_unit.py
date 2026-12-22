@@ -111,6 +111,12 @@ async def test_unexpected_reply_follows_failure_policy() -> None:
     assert (await limiter.hit("u", "1/s")).allowed
 
 
+def test_from_url_takes_a_clear_pattern() -> None:
+    backend = RedisBackend.from_url("redis://localhost:6379/0", clear_pattern="app:*")
+    assert backend._clear_pattern == "app:*"
+    assert "clear_pattern" not in _kwargs(backend._client, cluster=False)
+
+
 def _kwargs(client: Redis | RedisCluster, cluster: bool) -> dict[str, object]:
     if cluster:
         assert isinstance(client, RedisCluster)
