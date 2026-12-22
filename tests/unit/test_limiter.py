@@ -10,6 +10,7 @@ from throttlr import (
     Rate,
     RateLimitExceeded,
     RateParseError,
+    SyncLimiter,
     TokenBucket,
 )
 
@@ -248,3 +249,14 @@ class TestBindingRate:
         await limiter.hit("u", "1/second; 100/minute")
         denied = await limiter.hit("u", "1/second; 100/minute")
         assert denied.rate == Rate(1, 1)
+
+
+@pytest.mark.parametrize(("key", "error"), [(42, TypeError), ("", ValueError), ("}x", ValueError)])
+def test_decorators_reject_an_invalid_key_at_decoration_time(
+    key: object, error: type[Exception]
+) -> None:
+    # An int used to be ignored: all callers shared one limit per function.
+    with pytest.raises(error, match="key must"):
+        Limiter().limit("1/s", key=key)  # type: ignore[arg-type]
+    with pytest.raises(error, match="key must"):
+        SyncLimiter().limit("1/s", key=key)  # type: ignore[arg-type]
