@@ -18,6 +18,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   3.11, where every request failed with an `AttributeError`.
 - An async `exempt` predicate no longer disables the limit. The Starlette middleware awaits
   it; the Flask extension and the Django middleware, which cannot, reject it at startup.
+- `RedisBackend.from_url` accepts `clear_pattern`. It was passed on to redis-py, and the
+  first call failed with a `TypeError`.
 
 ## [0.1.3] - 2026-12-21
 

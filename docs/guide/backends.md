@@ -78,8 +78,8 @@ and `UNLINK`, so it never blocks Redis. A limiter with another `prefix`
 writes keys the default pattern does not match, so pass its pattern explicitly:
 
 ```python
+backend = RedisBackend.from_url("redis://localhost:6379/0", clear_pattern="billing:*")
 limiter = Limiter(backend, prefix="billing")
-backend = RedisBackend(client, clear_pattern=f"{limiter.prefix}:*")
 ```
 
 The same goes for a shadow limiter with its own prefix that shares the

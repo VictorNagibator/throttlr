@@ -152,6 +152,7 @@ class RedisBackend:
         *,
         cluster: bool = False,
         clock: Clock | None = None,
+        clear_pattern: str = "throttlr:*",
         **client_kwargs: Any,  # noqa: ANN401 - forwarded verbatim to redis-py
     ) -> RedisBackend:
         """Create a backend with its own client; :meth:`aclose` will close it.
@@ -162,6 +163,7 @@ class RedisBackend:
                 the others.
             cluster: Connect to Redis Cluster with a ``RedisCluster`` client.
             clock: See the class docstring. Tests only.
+            clear_pattern: See the class docstring.
             **client_kwargs: Passed to ``Redis.from_url`` or
                 ``RedisCluster.from_url`` (timeouts, pool size, ...).
                 ``socket_timeout`` and ``socket_connect_timeout`` default to
@@ -187,7 +189,7 @@ class RedisBackend:
             if cluster
             else Redis.from_url(url, **client_kwargs)
         )
-        backend = cls(client, clock=clock)
+        backend = cls(client, clock=clock, clear_pattern=clear_pattern)
         backend._owns_client = True
         return backend
 
