@@ -17,7 +17,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - The Django `rate_limit` decorator works on async class-based views on Python 3.10 and
   3.11, where every request failed with an `AttributeError`.
 - An async `exempt` predicate no longer disables the limit. The Starlette middleware awaits
-  it; the Flask extension and the Django middleware, which cannot, reject it at startup.
+  it; the Flask extension and the Django middleware, which cannot, reject it at startup, or
+  raise `TypeError` on the request if only the call reveals an awaitable (a lambda).
 - `RedisBackend.from_url` accepts `clear_pattern`. It was passed on to redis-py, and the
   first call failed with a `TypeError`.
 - `RedisBackend.from_url` tells redis-py explicitly not to retry commands on a single

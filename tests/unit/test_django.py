@@ -62,6 +62,11 @@ async def async_predicate(request: HttpRequest) -> bool:
     return False
 
 
+class AsyncPredicate:
+    async def __call__(self, request: HttpRequest) -> bool:
+        return False
+
+
 def plain(request: HttpRequest) -> HttpResponse:
     return HttpResponse("plain")
 
@@ -191,6 +196,17 @@ class TestMiddleware:
         assert response.headers["X-RateLimit-Remaining"] == "4"
         assert response.headers["RateLimit"] == '"100/m";r=99;t=1'
 
+    def test_an_awaitable_exempt_verdict_is_an_error(self) -> None:
+        config = {
+            "LIMITER": LIMITER,
+            "RATES": "1/s",
+            "EXEMPT": lambda request: async_predicate(request),
+        }
+        with override_settings(THROTTLR=config):
+            middleware = RateLimitMiddleware(plain)
+            with pytest.raises(TypeError, match="awaitable"):
+                middleware(RequestFactory().get("/"))
+
     @pytest.mark.parametrize(
         ("config", "message"),
         [
@@ -199,6 +215,7 @@ class TestMiddleware:
             ({"LIMITER": Limiter(), "RATES": "1/s"}, "SyncLimiter"),
             ({"LIMITER": LIMITER, "RATES": "1/s", "COST": 2}, "could never pass"),
             ({"LIMITER": LIMITER, "RATES": "1/s", "EXEMPT": async_predicate}, "async"),
+            ({"LIMITER": LIMITER, "RATES": "1/s", "EXEMPT": AsyncPredicate()}, "async"),
             ({"LIMITER": LIMITER, "RATES": "1/s", "HEADERS": "IETF"}, "headers must be"),
             ({"LIMITER": LIMITER, "RATES": "1/s", "COST": 1.5}, "cost must be an int"),
         ],
