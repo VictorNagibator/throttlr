@@ -584,3 +584,27 @@ limiter also means one connection pool for all the threads of a WSGI server.
 * Django async views call the sync limiter through `sync_to_async`, so the
   loop is not blocked. Flask runs async views in a loop of its own for each
   request, so blocking there is harmless.
+
+## D24. One HTTP policy, and route keys the client cannot choose
+
+**Context.** Each web integration had its own copy of the rules for invalid
+costs, shadow mode, degraded results and headers, and built its own per-route
+key. A key that could be escaped was fixed in one integration and stayed open
+in another.
+
+**Decision.** `_http.py` decides in framework-neutral terms (`Answer`: a status
+or "let through", and headers). An integration only reads the request and builds
+the response. A per-route key contains nothing that the client can vary
+without bound:
+
+* the route is the template, never the URL; an empty Django pattern, which may
+  match every URL, is replaced by the name of the view;
+* the method comes from a fixed set. `HEAD` counts as `GET`, since it runs the
+  same view, and every non-standard method shares the counter `OTHER`.
+
+**Consequences.** Standard methods keep separate counters, so a read and a
+write on one URL do not share a quota. A Django view that does not restrict
+its methods therefore has one counter for each of them, which the guide points
+out. Options are validated when the limit is created, because a wrong one (an
+async `exempt`, a misspelt header style) could otherwise turn off the limit or
+its headers without an error.

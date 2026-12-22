@@ -26,7 +26,7 @@ Without Redis these tests **skip silently**, so a green local run says nothing a
 
 ## Architecture
 
-`docs/design.md` records the reason for each decision (D1-D23). Read the relevant entry before changing behaviour, and append one for a new significant decision in the same PR.
+`docs/design.md` records the reason for each decision (D1-D24). Read the relevant entry before changing behaviour, and append one for a new significant decision in the same PR.
 
 **Request path.** `Limiter` (`limiter.py`) validates the arguments, turns each rate into a `Check(storage_key, rate)`, then goes deny-cache → circuit breaker → `Backend.apply` → `_combine` (reports the binding rate) → hooks. `on_backend_error` handles `BackendError` only; any other exception propagates as a bug.
 
@@ -44,7 +44,7 @@ Without Redis these tests **skip silently**, so a green local run says nothing a
 - The deny-cache relies on `retry_after` being tight: no algorithm may admit a request of the same cost earlier.
 - Shadow and degraded results keep the real verdict in `allowed`. Code that blocks must also check `shadow`, and HTTP integrations send no quota headers for either kind.
 
-**Sync API.** `SyncLimiter` (`sync.py`) drives the async `Limiter` rather than reimplementing it: inline for exactly `MemoryBackend`, otherwise on an event loop in a background thread. `MemoryBackend` methods must therefore never actually suspend. Flask and Django integrations take a `SyncLimiter`; Starlette and FastAPI take a `Limiter`. All share `headers.py` and `_ip.py`.
+**Sync API.** `SyncLimiter` (`sync.py`) drives the async `Limiter` rather than reimplementing it: inline for exactly `MemoryBackend`, otherwise on an event loop in a background thread. `MemoryBackend` methods must therefore never actually suspend. Flask and Django integrations take a `SyncLimiter`; Starlette and FastAPI take a `Limiter`. All share `_http.py` (what a decision means over HTTP), `headers.py` and `_ip.py`.
 
 **Optional dependencies.** The core must import without any extra installed: `RedisBackend` is loaded lazily in `backends/__init__.py`, and integrations are never imported from `throttlr/__init__.py`.
 
