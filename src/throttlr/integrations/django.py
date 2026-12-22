@@ -35,7 +35,6 @@ request gets a ``400`` and consumes nothing).
 from __future__ import annotations
 
 import functools
-import hashlib
 import inspect
 from collections.abc import Callable
 from typing import Any, TypeAlias, TypeVar
@@ -46,10 +45,10 @@ from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.utils.module_loading import import_string
 
+from throttlr._http import SyncPolicy, add_missing, header_key
 from throttlr._ip import ip_key, validate_prefixes
-from throttlr.headers import HeaderStyle, rate_limit_headers
-from throttlr.limiter import RateSpec, _normalize_rates, _request_cost_ok, _validate_cost
-from throttlr.rate import Rate
+from throttlr.headers import HeaderStyle
+from throttlr.limiter import RateSpec, _normalize_rates
 from throttlr.sync import SyncLimiter
 
 __all__ = [
@@ -111,81 +110,36 @@ def by_header(name: str, *, fallback: KeyFunc = by_ip) -> KeyFunc:
         name: Header name, case-insensitive.
         fallback: Used when the header is missing. Defaults to :func:`by_ip`.
     """
-    label = name.lower()
 
     def key(request: HttpRequest) -> str:
         value = request.headers.get(name)
         if not value:
             return fallback(request)
-        digest = hashlib.sha256(value.encode()).hexdigest()[:32]
-        return f"{label}:{digest}"
+        return header_key(name, value)
 
     return key
 
 
 # ----------------------------------------------------------------------------
-# Shared decision logic
+# Shared by the decorator and the middleware
 # ----------------------------------------------------------------------------
-class _Policy:
-    """A limit applied to Django requests: what the decorator and middleware share."""
+def _check(
+    policy: SyncPolicy[HttpRequest], request: HttpRequest, key_prefix: str = ""
+) -> tuple[HttpResponse | None, dict[str, str]]:
+    """Decide on ``request``.
 
-    __slots__ = ("cost", "headers", "key", "limiter", "rates")
-
-    def __init__(
-        self,
-        limiter: SyncLimiter,
-        rates: tuple[Rate, ...],
-        key: KeyFunc,
-        cost: int | CostFunc,
-        headers: HeaderStyle,
-    ) -> None:
-        if not isinstance(limiter, SyncLimiter):
-            raise TypeError(
-                f"expected a SyncLimiter, got {type(limiter).__name__}; "
-                "wrap the limiter: SyncLimiter(Limiter(...))"
-            )
-        if isinstance(cost, int):
-            _validate_cost(cost, rates)
-        self.limiter = limiter
-        self.rates = rates
-        self.key = key
-        self.cost = cost
-        self.headers: HeaderStyle = headers
-
-    def check(
-        self, request: HttpRequest, key_prefix: str = ""
-    ) -> tuple[HttpResponse | None, dict[str, str]]:
-        """Decide on ``request``.
-
-        Returns the ``429`` response (``400`` for an invalid request cost), or
-        ``None`` to let the request through, and the headers to add to the view's response.
-        """
-        key = key_prefix + self.key(request)
-        cost = self.cost if isinstance(self.cost, int) else self.cost(request)
-        if not _request_cost_ok(cost, self.rates):
-            request.rate_limit = None  # type: ignore[attr-defined]  # nothing was counted
-            if self.limiter.limiter.shadow:
-                return None, {}
-            return JsonResponse({"detail": "Invalid request cost"}, status=400), {}
-        result = self.limiter.hit(key, self.rates, cost=cost)
-        request.rate_limit = result  # type: ignore[attr-defined]
-        if result.shadow:
-            return None, {}
-        # A degraded result's quota is unknown: send Retry-After at most.
-        style = None if result.degraded else self.headers
-        headers = rate_limit_headers(result, self.rates, style)
-        if result.allowed:
-            return None, headers
-        response = JsonResponse({"detail": "Too Many Requests"}, status=429)
-        _add_missing(response, headers)
-        return response, {}
+    Returns the refusal, or ``None`` to let the request through, and the
+    headers to add to the view's response.
+    """
+    result, answer = policy.decide(request, key_prefix)
+    request.rate_limit = result  # type: ignore[attr-defined]
+    if answer.status is None:
+        return None, answer.headers
+    return JsonResponse({"detail": answer.detail}, status=answer.status, headers=answer.headers), {}
 
 
-def _add_missing(response: HttpResponse, headers: dict[str, str]) -> HttpResponse:
-    for name, value in headers.items():
-        # A more specific limit, set earlier, keeps its headers.
-        if name not in response.headers:
-            response.headers[name] = value
+def _with_headers(response: HttpResponse, headers: dict[str, str]) -> HttpResponse:
+    add_missing(response.headers, headers)
     return response
 
 
@@ -216,10 +170,10 @@ def rate_limit(
     event loop is not blocked. With a limiter in shadow mode the view always
     runs and no headers are added.
     """
-    policy = _Policy(limiter, _normalize_rates(rates), key, cost, headers)
+    policy = SyncPolicy(limiter, _normalize_rates(rates), key, cost, headers)
 
     def enter(request: HttpRequest) -> tuple[HttpResponse | None, dict[str, str]]:
-        return policy.check(request, _route_id(request) + "|" if per_route else "")
+        return _check(policy, request, _route_id(request) + "|" if per_route else "")
 
     def decorator(view: F) -> F:
         if inspect.iscoroutinefunction(view):
@@ -234,7 +188,7 @@ def rate_limit(
                 if denied is not None:
                     return denied
                 response: HttpResponse = await view(request, *args, **kwargs)
-                return _add_missing(response, extra)
+                return _with_headers(response, extra)
 
             return async_wrapper  # type: ignore[return-value]
 
@@ -248,7 +202,7 @@ def rate_limit(
             if denied is not None:
                 return denied
             response: HttpResponse = view(request, *args, **kwargs)
-            return _add_missing(response, extra)
+            return _with_headers(response, extra)
 
         return wrapper  # type: ignore[return-value]
 
@@ -306,7 +260,7 @@ class RateLimitMiddleware:
         cost = config.get("COST", 1)
         exempt = config.get("EXEMPT")
         try:
-            self._policy = _Policy(
+            self._policy = SyncPolicy(
                 limiter,
                 _normalize_rates([rates]),
                 _load(config.get("KEY", by_ip)),
@@ -323,10 +277,10 @@ class RateLimitMiddleware:
         """Handle one request."""
         if self._exempt is not None and self._exempt(request):
             return self._get_response(request)
-        denied, extra = self._policy.check(request)
+        denied, extra = _check(self._policy, request)
         if denied is not None:
             return denied
-        return _add_missing(self._get_response(request), extra)
+        return _with_headers(self._get_response(request), extra)
 
 
 def _load(value: Any) -> Any:  # noqa: ANN401 - whatever the setting names

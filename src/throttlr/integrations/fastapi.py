@@ -36,7 +36,8 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import Response
 
-from throttlr.headers import HeaderStyle, rate_limit_headers
+from throttlr._http import HttpPolicy
+from throttlr.headers import HeaderStyle
 from throttlr.integrations.starlette import (
     CostFunc,
     KeyFunc,
@@ -45,7 +46,7 @@ from throttlr.integrations.starlette import (
     by_ip,
     by_network,
 )
-from throttlr.limiter import Limiter, RateSpec, _normalize_rates, _request_cost_ok, _validate_cost
+from throttlr.limiter import Limiter, RateSpec, _normalize_rates
 from throttlr.result import RateLimitResult
 
 __all__ = ["RateLimit", "by_header", "by_ip", "by_network"]
@@ -84,7 +85,7 @@ class RateLimit:
         need headers on such endpoints too.
     """
 
-    __slots__ = ("_cost", "_headers", "_key", "_limiter", "_per_route", "_rates")
+    __slots__ = ("_cost", "_key", "_limiter", "_per_route", "_policy")
 
     def __init__(
         self,
@@ -96,13 +97,10 @@ class RateLimit:
         headers: HeaderStyle = "ietf",
     ) -> None:
         self._limiter = limiter
-        self._rates = _normalize_rates(rates)
-        if isinstance(cost, int):
-            _validate_cost(cost, self._rates)
+        self._policy = HttpPolicy(_normalize_rates(rates), cost, headers)
         self._key = key
         self._cost = cost
         self._per_route = per_route
-        self._headers: HeaderStyle = headers
 
     async def __call__(self, request: Request, response: Response) -> RateLimitResult:
         """Check the limit for this request; raise ``429`` if it is exceeded.
@@ -114,24 +112,19 @@ class RateLimit:
         if self._per_route:
             key = f"{_route_id(request)}|{key}"
         cost = self._cost if isinstance(self._cost, int) else await _resolve(self._cost, request)
-        if not _request_cost_ok(cost, self._rates):
-            if self._limiter.shadow:
+        invalid = self._policy.check_cost(cost, shadow=self._limiter.shadow)
+        if invalid is not None:
+            if invalid.status is None:
                 return self._invalid_cost()
-            raise HTTPException(status_code=400, detail="Invalid request cost")
+            raise HTTPException(status_code=invalid.status, detail=invalid.detail)
 
-        result = await self._limiter.hit(key, self._rates, cost=cost)
-        if result.shadow:
-            # No 429 and no headers: quota headers would make well-behaved
-            # clients slow down, enforcing the limit by other means and
-            # skewing what shadow mode is there to measure.
-            return result
-        # A degraded result's quota is unknown: send Retry-After at most.
-        style = None if result.degraded else self._headers
-        headers = rate_limit_headers(result, self._rates, style)
-
-        if not result.allowed:
-            raise HTTPException(status_code=429, detail="Too Many Requests", headers=headers)
-        response.headers.update(headers)
+        result = await self._limiter.hit(key, self._policy.rates, cost=cost)
+        answer = self._policy.answer(result)
+        if answer.status is not None:
+            raise HTTPException(
+                status_code=answer.status, detail=answer.detail, headers=answer.headers
+            )
+        response.headers.update(answer.headers)
         return result
 
     def _invalid_cost(self) -> RateLimitResult:
@@ -140,7 +133,7 @@ class RateLimit:
         The backend was not asked, so the quota is unknown: ``remaining`` is 0,
         as in a degraded result.
         """
-        rate = min(self._rates, key=lambda r: r.limit)
+        rate = min(self._policy.rates, key=lambda r: r.limit)
         return RateLimitResult(
             allowed=False, limit=rate.limit, remaining=0, reset_after=0.0, shadow=True, rate=rate
         )
