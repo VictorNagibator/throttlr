@@ -11,6 +11,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - Per-route limits can no longer be escaped by changing the HTTP method. A Django view
   accepts any method by default, and every invented one got a fresh quota: they now share
   one counter. `HEAD` counts as `GET` in the Django, Flask and FastAPI integrations.
+- A Django view behind an empty pattern (`re_path("", view)`) no longer gets a new counter
+  for every URL. Counters of views with an empty pattern, such as `path("", home)`, start
+  over once after the upgrade.
 
 ## [0.1.3] - 2026-12-21
 

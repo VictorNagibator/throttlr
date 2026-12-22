@@ -20,7 +20,7 @@ if not settings.configured:
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.test import Client, RequestFactory, override_settings
-from django.urls import path
+from django.urls import path, re_path
 
 from throttlr import Limiter, ManualClock, MemoryBackend, RateLimitResult, SyncLimiter
 from throttlr.integrations.django import (
@@ -65,6 +65,12 @@ urlpatterns = [
 ]
 
 
+class CatchAll:
+    """A URLconf whose only pattern is empty and matches every URL."""
+
+    urlpatterns = [re_path("", limited)]  # noqa: RUF012
+
+
 @pytest.fixture(autouse=True)
 def fresh_state() -> Iterator[None]:
     yield
@@ -100,6 +106,12 @@ class TestDecorator:
         assert c.head("/items/1/").status_code == 429
         assert c.generic("FOO", "/items/1/").status_code == 200
         assert c.generic("BAR", "/items/1/").status_code == 429
+
+    def test_an_empty_pattern_does_not_key_by_url(self) -> None:
+        with override_settings(ROOT_URLCONF=CatchAll):
+            c = client()
+            assert c.get("/a").status_code == 200
+            assert c.get("/b").status_code == 429
 
     def test_the_view_sees_the_decision(self) -> None:
         response = client().get("/quota/")
