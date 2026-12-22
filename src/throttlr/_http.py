@@ -13,7 +13,7 @@ import inspect
 from collections.abc import Callable, Mapping
 from typing import Generic, NamedTuple, Protocol, TypeVar
 
-from throttlr.headers import HeaderStyle, rate_limit_headers
+from throttlr.headers import HeaderStyle, rate_limit_headers, validate_style
 from throttlr.limiter import _request_cost_ok, _validate_cost
 from throttlr.rate import Rate
 from throttlr.result import RateLimitResult
@@ -54,9 +54,12 @@ class HttpPolicy:
 
     __slots__ = ("headers", "rates")
 
-    def __init__(self, rates: tuple[Rate, ...], cost: object, headers: HeaderStyle) -> None:
-        if isinstance(cost, int):
+    def __init__(
+        self, rates: tuple[Rate, ...], cost: int | Callable[..., object], headers: HeaderStyle
+    ) -> None:
+        if not callable(cost):
             _validate_cost(cost, rates)
+        validate_style(headers)
         self.rates = rates
         self.headers: HeaderStyle = headers
 

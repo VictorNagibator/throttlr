@@ -33,7 +33,7 @@ from typing import Literal, TypeAlias
 from throttlr.rate import Rate
 from throttlr.result import RateLimitResult
 
-__all__ = ["HeaderStyle", "rate_limit_headers"]
+__all__ = ["HeaderStyle", "rate_limit_headers", "validate_style"]
 
 #: Which header set to emit; ``None`` emits nothing but ``Retry-After``.
 HeaderStyle: TypeAlias = Literal["ietf", "legacy"] | None
@@ -55,6 +55,9 @@ def rate_limit_headers(
     Returns:
         Header names mapped to values, ready to merge into a response.
 
+    Raises:
+        ValueError: If ``style`` is unknown.
+
     Example:
         >>> from throttlr import Rate, RateLimitResult
         >>> result = RateLimitResult(
@@ -63,6 +66,7 @@ def rate_limit_headers(
         >>> rate_limit_headers(result)
         {'RateLimit-Policy': '"10/s";q=10;w=1', 'RateLimit': '"10/s";r=7;t=1'}
     """
+    validate_style(style)
     headers: dict[str, str] = {}
 
     if style == "ietf":
@@ -83,6 +87,12 @@ def rate_limit_headers(
         headers["Retry-After"] = str(max(1, _seconds(result.retry_after)))
 
     return headers
+
+
+def validate_style(style: object) -> None:
+    """Reject an unknown header style, which would silently send no headers."""
+    if style not in ("ietf", "legacy", None):
+        raise ValueError(f"headers must be 'ietf', 'legacy' or None, got {style!r}")
 
 
 def _policy_item(rate: Rate) -> str:

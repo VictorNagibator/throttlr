@@ -60,3 +60,8 @@ def test_retry_after_is_rounded_up_and_at_least_one(retry_after: float, header: 
 
 def test_sf_string_escaping() -> None:
     assert _sf_string('a"b\\c') == '"a\\"b\\\\c"'
+
+
+def test_unknown_style_is_rejected() -> None:
+    with pytest.raises(ValueError, match="'ietf', 'legacy' or None"):
+        rate_limit_headers(result(), style="IETF")  # type: ignore[arg-type]

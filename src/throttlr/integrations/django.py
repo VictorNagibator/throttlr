@@ -275,7 +275,7 @@ class RateLimitMiddleware:
                 limiter,
                 _normalize_rates([rates]),
                 _load(config.get("KEY", by_ip)),
-                cost if isinstance(cost, int) else _load(cost),
+                _load(cost),
                 config.get("HEADERS", "ietf"),
             )
         except (TypeError, ValueError) as exc:

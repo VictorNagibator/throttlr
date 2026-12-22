@@ -23,6 +23,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - `RedisBackend.from_url` tells redis-py explicitly not to retry commands on a single
   server: a retry after a lost reply charges a request twice. The guide now warns that a
   client built with `Redis(host=...)` does retry by default since redis-py 6.
+- An unknown `headers` style (`"IETF"`) raises `ValueError` at startup instead of silently
+  sending no headers, and so does a `cost` that is neither an int nor callable
+  (`TypeError`), instead of failing on every request.
 
 ## [0.1.3] - 2026-12-21
 

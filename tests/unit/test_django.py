@@ -199,6 +199,8 @@ class TestMiddleware:
             ({"LIMITER": Limiter(), "RATES": "1/s"}, "SyncLimiter"),
             ({"LIMITER": LIMITER, "RATES": "1/s", "COST": 2}, "could never pass"),
             ({"LIMITER": LIMITER, "RATES": "1/s", "EXEMPT": async_predicate}, "async"),
+            ({"LIMITER": LIMITER, "RATES": "1/s", "HEADERS": "IETF"}, "headers must be"),
+            ({"LIMITER": LIMITER, "RATES": "1/s", "COST": 1.5}, "cost must be an int"),
         ],
     )
     def test_configuration_errors(self, config: dict[str, object], message: str) -> None:
