@@ -1,3 +1,4 @@
+import functools
 from collections.abc import Sequence
 
 import pytest
@@ -306,3 +307,24 @@ def test_async_exempt_predicate_is_rejected(limiter: SyncLimiter) -> None:
 
     with pytest.raises(TypeError, match="async"):
         RateLimitExtension(limiter=limiter, rates="1/minute", exempt=exempt)  # type: ignore[arg-type]
+
+
+def test_exempt_object_with_an_async_call_is_rejected(limiter: SyncLimiter) -> None:
+    class Exempt:
+        async def __call__(self) -> bool:
+            return False
+
+    for exempt in (Exempt(), functools.partial(Exempt())):
+        with pytest.raises(TypeError, match="async"):
+            RateLimitExtension(limiter=limiter, rates="1/minute", exempt=exempt)  # type: ignore[arg-type]
+
+
+def test_an_awaitable_exempt_verdict_is_an_error(limiter: SyncLimiter) -> None:
+    async def exempt() -> bool:
+        return False
+
+    app = Flask(__name__)
+    app.config["PROPAGATE_EXCEPTIONS"] = True
+    RateLimitExtension(app, limiter=limiter, rates="1/minute", exempt=lambda: exempt())  # type: ignore[arg-type, return-value]
+    with pytest.raises(TypeError, match="awaitable"):
+        app.test_client().get("/")

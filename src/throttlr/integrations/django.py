@@ -44,7 +44,14 @@ from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.utils.module_loading import import_string
 
-from throttlr._http import SyncPolicy, add_missing, header_key, reject_async, route_method
+from throttlr._http import (
+    SyncPolicy,
+    add_missing,
+    exempt_verdict,
+    header_key,
+    reject_async,
+    route_method,
+)
 from throttlr._ip import ip_key, validate_prefixes
 from throttlr.headers import HeaderStyle
 from throttlr.limiter import RateSpec, _normalize_rates
@@ -284,7 +291,7 @@ class RateLimitMiddleware:
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
         """Handle one request."""
-        if self._exempt is not None and self._exempt(request):
+        if self._exempt is not None and exempt_verdict(self._exempt(request)):
             return self._get_response(request)
         denied, extra = _check(self._policy, request)
         if denied is not None:

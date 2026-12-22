@@ -8,6 +8,7 @@ here means a fix reaches every integration at once.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import inspect
 from collections.abc import Callable, Mapping
@@ -24,6 +25,7 @@ __all__ = [
     "HttpPolicy",
     "SyncPolicy",
     "add_missing",
+    "exempt_verdict",
     "header_key",
     "reject_async",
     "route_method",
@@ -160,6 +162,26 @@ def reject_async(predicate: object) -> None:
     """Refuse an async ``exempt`` predicate where only a sync one can be called.
 
     Its coroutine would be truthy, so it would silently exempt every request.
+    An object with an async ``__call__`` is refused too; what cannot be seen
+    before the call (a lambda returning a coroutine) is left to
+    :func:`exempt_verdict`.
     """
-    if inspect.iscoroutinefunction(predicate):
+    func = predicate
+    while isinstance(func, functools.partial):
+        func = func.func
+    if inspect.iscoroutinefunction(func) or inspect.iscoroutinefunction(
+        getattr(func, "__call__", None)  # noqa: B004 - the method itself, not whether it exists
+    ):
         raise TypeError(f"exempt must be a regular function, got the async {predicate!r}")
+
+
+def exempt_verdict(verdict: object) -> bool:
+    """Whether a sync ``exempt`` predicate exempts the request.
+
+    An awaitable is an error, not a yes: see :func:`reject_async`.
+    """
+    if inspect.isawaitable(verdict):
+        if inspect.iscoroutine(verdict):
+            verdict.close()  # or Python warns that it was never awaited
+        raise TypeError("exempt must return a bool, got an awaitable; use a regular function")
+    return bool(verdict)

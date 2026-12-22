@@ -37,7 +37,15 @@ from typing import Any, TypeAlias, TypeVar
 
 from flask import Flask, Request, Response, after_this_request, g, jsonify, request
 
-from throttlr._http import Answer, SyncPolicy, add_missing, header_key, reject_async, route_method
+from throttlr._http import (
+    Answer,
+    SyncPolicy,
+    add_missing,
+    exempt_verdict,
+    header_key,
+    reject_async,
+    route_method,
+)
 from throttlr._ip import ip_key, validate_prefixes
 from throttlr.headers import HeaderStyle
 from throttlr.limiter import RateSpec, _normalize_rates
@@ -250,7 +258,7 @@ class RateLimitExtension:
         app.extensions["throttlr"] = self
 
     def _before(self) -> Response | None:
-        if self._exempt is not None and self._exempt():
+        if self._exempt is not None and exempt_verdict(self._exempt()):
             return None
         denied, answer = _check(self._policy)
         if denied is not None:
