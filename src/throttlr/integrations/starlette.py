@@ -18,7 +18,6 @@ Example:
 
 from __future__ import annotations
 
-import hashlib
 import inspect
 from collections.abc import Awaitable, Callable
 from typing import TypeAlias, TypeVar
@@ -28,9 +27,10 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from throttlr._http import Answer, HttpPolicy, add_missing, header_key
 from throttlr._ip import ip_key, validate_prefixes
-from throttlr.headers import HeaderStyle, rate_limit_headers
-from throttlr.limiter import Limiter, RateSpec, _normalize_rates, _request_cost_ok, _validate_cost
+from throttlr.headers import HeaderStyle
+from throttlr.limiter import Limiter, RateSpec, _normalize_rates
 
 __all__ = ["CostFunc", "KeyFunc", "RateLimitMiddleware", "by_header", "by_ip", "by_network"]
 
@@ -110,14 +110,12 @@ def by_header(name: str, *, fallback: KeyFunc = by_ip) -> KeyFunc:
         fallback: Used when the header is missing. Defaults to :func:`by_ip`,
             so anonymous clients are still limited.
     """
-    label = name.lower()
 
     def key(request: Request) -> str | Awaitable[str]:
         value = request.headers.get(name)
         if not value:
             return fallback(request)
-        digest = hashlib.sha256(value.encode()).hexdigest()[:32]
-        return f"{label}:{digest}"
+        return header_key(name, value)
 
     return key
 
@@ -174,13 +172,11 @@ class RateLimitMiddleware:
     ) -> None:
         self._app = app
         self._limiter = limiter
-        self._rates = _normalize_rates([rates])  # fail at startup, not per request
-        if isinstance(cost, int):
-            _validate_cost(cost, self._rates)
+        # Validated here, to fail at startup rather than per request.
+        self._policy = HttpPolicy(_normalize_rates([rates]), cost, headers)
         self._key = key
         self._cost = cost
         self._exempt = exempt
-        self._headers: HeaderStyle = headers
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Handle one ASGI connection."""
@@ -194,40 +190,26 @@ class RateLimitMiddleware:
             await self._app(scope, receive, send)
             return
 
-        key = await _resolve(self._key, request)
-        cost = self._cost if isinstance(self._cost, int) else await _resolve(self._cost, request)
-        if not _request_cost_ok(cost, self._rates):
-            if self._limiter.shadow:
-                # Shadow never blocks, and nothing is counted.
-                await self._app(scope, receive, send)
-                return
-            await JSONResponse({"detail": "Invalid request cost"}, status_code=400)(
-                scope, receive, send
-            )
-            return
-        result = await self._limiter.hit(key, self._rates, cost=cost)
-        if result.shadow:
-            # Let everything through untouched, see RateLimit.__call__.
-            await self._app(scope, receive, send)
-            return
-        # A degraded result's quota is unknown: send Retry-After at most.
-        style = None if result.degraded else self._headers
-        headers = rate_limit_headers(result, self._rates, style)
-
-        if not result.allowed:
+        answer = await self._decide(request)
+        if answer.status is not None:
             response = JSONResponse(
-                {"detail": "Too Many Requests"}, status_code=429, headers=headers
+                {"detail": answer.detail}, status_code=answer.status, headers=answer.headers
             )
             await response(scope, receive, send)
             return
 
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
-                response_headers = MutableHeaders(scope=message)
-                for name, value in headers.items():
-                    # A route-level limit is more specific: keep its headers.
-                    if name not in response_headers:
-                        response_headers[name] = value
+                add_missing(MutableHeaders(scope=message), answer.headers)
             await send(message)
 
-        await self._app(scope, receive, send_with_headers)
+        await self._app(scope, receive, send_with_headers if answer.headers else send)
+
+    async def _decide(self, request: Request) -> Answer:
+        """Charge the request and say what to do with it."""
+        key = await _resolve(self._key, request)
+        cost = self._cost if isinstance(self._cost, int) else await _resolve(self._cost, request)
+        invalid = self._policy.check_cost(cost, shadow=self._limiter.shadow)
+        if invalid is not None:
+            return invalid
+        return self._policy.answer(await self._limiter.hit(key, self._policy.rates, cost=cost))

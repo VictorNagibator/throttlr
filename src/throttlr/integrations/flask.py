@@ -31,17 +31,16 @@ request gets a ``400`` and consumes nothing).
 from __future__ import annotations
 
 import functools
-import hashlib
 import inspect
 from collections.abc import Callable
 from typing import Any, TypeAlias, TypeVar
 
 from flask import Flask, Request, Response, after_this_request, g, jsonify, request
 
+from throttlr._http import Answer, SyncPolicy, add_missing, header_key
 from throttlr._ip import ip_key, validate_prefixes
-from throttlr.headers import HeaderStyle, rate_limit_headers
-from throttlr.limiter import RateSpec, _normalize_rates, _request_cost_ok, _validate_cost
-from throttlr.rate import Rate
+from throttlr.headers import HeaderStyle
+from throttlr.limiter import RateSpec, _normalize_rates
 from throttlr.sync import SyncLimiter
 
 __all__ = [
@@ -102,87 +101,29 @@ def by_header(name: str, *, fallback: KeyFunc = by_ip) -> KeyFunc:
         name: Header name, case-insensitive.
         fallback: Used when the header is missing. Defaults to :func:`by_ip`.
     """
-    label = name.lower()
 
     def key(request: Request) -> str:
         value = request.headers.get(name)
         if not value:
             return fallback(request)
-        digest = hashlib.sha256(value.encode()).hexdigest()[:32]
-        return f"{label}:{digest}"
+        return header_key(name, value)
 
     return key
 
 
 # ----------------------------------------------------------------------------
-# Shared decision logic
+# Shared by the decorator and the extension
 # ----------------------------------------------------------------------------
-class _Policy:
-    """A limit applied to Flask requests: what the decorator and the extension share."""
-
-    __slots__ = ("cost", "headers", "key", "limiter", "rates")
-
-    def __init__(
-        self,
-        limiter: SyncLimiter,
-        rates: tuple[Rate, ...],
-        key: KeyFunc,
-        cost: int | CostFunc,
-        headers: HeaderStyle,
-    ) -> None:
-        if not isinstance(limiter, SyncLimiter):
-            raise TypeError(
-                f"expected a SyncLimiter, got {type(limiter).__name__}; "
-                "wrap the limiter: SyncLimiter(Limiter(...))"
-            )
-        if isinstance(cost, int):
-            _validate_cost(cost, rates)
-        self.limiter = limiter
-        self.rates = rates
-        self.key = key
-        self.cost = cost
-        self.headers: HeaderStyle = headers
-
-    def check(self, key_prefix: str = "") -> tuple[Response | None, dict[str, str]]:
-        """Decide on the current request.
-
-        Returns the ``429`` response (``400`` for an invalid request cost), or
-        ``None`` to let the request through, and the headers to add to the
-        view's response (none in shadow mode).
-        """
-        key = key_prefix + self.key(request)
-        cost = self.cost if isinstance(self.cost, int) else self.cost(request)
-        if not _request_cost_ok(cost, self.rates):
-            g.rate_limit = None  # nothing was counted
-            if self.limiter.limiter.shadow:
-                return None, {}
-            return _refuse(400, "Invalid request cost"), {}
-        result = self.limiter.hit(key, self.rates, cost=cost)
-        g.rate_limit = result
-        if result.shadow:
-            return None, {}
-        # A degraded result's quota is unknown: send Retry-After at most.
-        style = None if result.degraded else self.headers
-        headers = rate_limit_headers(result, self.rates, style)
-        if result.allowed:
-            return None, headers
-        denied = _refuse(429, "Too Many Requests")
-        denied.headers.update(headers)
-        return denied, {}
-
-
-def _refuse(status: int, detail: str) -> Response:
-    response = jsonify(detail=detail)
-    response.status_code = status
-    return response
-
-
-def _add_missing(response: Response, headers: dict[str, str]) -> Response:
-    for name, value in headers.items():
-        # A more specific limit, set earlier, keeps its headers.
-        if name not in response.headers:
-            response.headers[name] = value
-    return response
+def _check(policy: SyncPolicy[Request], key_prefix: str = "") -> tuple[Response | None, Answer]:
+    """Decide on the current request; return the refusal, if any, and the answer."""
+    # The request itself, not Flask's proxy to it.
+    g.rate_limit, answer = policy.decide(request._get_current_object(), key_prefix)  # type: ignore[attr-defined]
+    if answer.status is None:
+        return None, answer
+    response = jsonify(detail=answer.detail)
+    response.status_code = answer.status
+    response.headers.update(answer.headers)
+    return response, answer
 
 
 # ----------------------------------------------------------------------------
@@ -217,7 +158,7 @@ class RateLimit:
         per_route: bool = True,
         headers: HeaderStyle = "ietf",
     ) -> None:
-        self._policy = _Policy(limiter, _normalize_rates(rates), key, cost, headers)
+        self._policy = SyncPolicy(limiter, _normalize_rates(rates), key, cost, headers)
         self._per_route = per_route
 
     def __call__(self, view: F) -> F:
@@ -244,13 +185,14 @@ class RateLimit:
 
     def _enter(self) -> Response | None:
         """Check the limit; return the refusal, or schedule the headers."""
-        denied, headers = self._policy.check(_route_id() + "|" if self._per_route else "")
+        denied, answer = _check(self._policy, _route_id() + "|" if self._per_route else "")
         if denied is not None:
             return denied
 
         @after_this_request
         def add_headers(response: Response) -> Response:
-            return _add_missing(response, headers)
+            add_missing(response.headers, answer.headers)
+            return response
 
         return None
 
@@ -295,7 +237,7 @@ class RateLimitExtension:
         exempt: Callable[[], bool] | None = None,
         headers: HeaderStyle = "ietf",
     ) -> None:
-        self._policy = _Policy(limiter, _normalize_rates([rates]), key, cost, headers)
+        self._policy = SyncPolicy(limiter, _normalize_rates([rates]), key, cost, headers)
         self._exempt = exempt
         if app is not None:
             self.init_app(app)
@@ -309,15 +251,15 @@ class RateLimitExtension:
     def _before(self) -> Response | None:
         if self._exempt is not None and self._exempt():
             return None
-        denied, headers = self._policy.check()
+        denied, answer = _check(self._policy)
         if denied is not None:
             return denied
-        g._throttlr_headers = headers
+        g._throttlr_headers = answer.headers
         return None
 
     @staticmethod
     def _after(response: Response) -> Response:
         headers: dict[str, str] | None = g.pop("_throttlr_headers", None)
         if headers is not None:
-            _add_missing(response, headers)
+            add_missing(response.headers, headers)
         return response
