@@ -95,4 +95,5 @@ breaker, as in the example above, so they react to an outage together.
 A reservation admitted by the `"allow"` policy charged nothing, so its
 `commit()` does nothing. A `commit()` that itself fails always raises
 `BackendError`: the policy decides admissions, and a commit is not one. The
-reservation stays open, so the commit can be retried.
+reservation stays open, but a retry may apply the correction twice: see
+[Reservations](reservations.md#how-the-correction-works).
