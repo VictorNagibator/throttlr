@@ -298,3 +298,11 @@ class TestInvalidRequestCost:
         app.config["PROPAGATE_EXCEPTIONS"] = True
         with pytest.raises(TypeError):
             app.test_client().get("/", environ_overrides=env())
+
+
+def test_async_exempt_predicate_is_rejected(limiter: SyncLimiter) -> None:
+    async def exempt() -> bool:
+        return False
+
+    with pytest.raises(TypeError, match="async"):
+        RateLimitExtension(limiter=limiter, rates="1/minute", exempt=exempt)  # type: ignore[arg-type]

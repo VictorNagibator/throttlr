@@ -37,7 +37,7 @@ from typing import Any, TypeAlias, TypeVar
 
 from flask import Flask, Request, Response, after_this_request, g, jsonify, request
 
-from throttlr._http import Answer, SyncPolicy, add_missing, header_key, route_method
+from throttlr._http import Answer, SyncPolicy, add_missing, header_key, reject_async, route_method
 from throttlr._ip import ip_key, validate_prefixes
 from throttlr.headers import HeaderStyle
 from throttlr.limiter import RateSpec, _normalize_rates
@@ -238,6 +238,7 @@ class RateLimitExtension:
         headers: HeaderStyle = "ietf",
     ) -> None:
         self._policy = SyncPolicy(limiter, _normalize_rates([rates]), key, cost, headers)
+        reject_async(exempt)
         self._exempt = exempt
         if app is not None:
             self.init_app(app)

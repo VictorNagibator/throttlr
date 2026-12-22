@@ -9,6 +9,7 @@ here means a fix reaches every integration at once.
 from __future__ import annotations
 
 import hashlib
+import inspect
 from collections.abc import Callable, Mapping
 from typing import Generic, NamedTuple, Protocol, TypeVar
 
@@ -18,7 +19,15 @@ from throttlr.rate import Rate
 from throttlr.result import RateLimitResult
 from throttlr.sync import SyncLimiter
 
-__all__ = ["Answer", "HttpPolicy", "SyncPolicy", "add_missing", "header_key", "route_method"]
+__all__ = [
+    "Answer",
+    "HttpPolicy",
+    "SyncPolicy",
+    "add_missing",
+    "header_key",
+    "reject_async",
+    "route_method",
+]
 
 RequestT = TypeVar("RequestT")
 
@@ -142,3 +151,12 @@ def route_method(method: str) -> str:
     if method == "HEAD":
         return "GET"
     return method if method in _METHODS else "OTHER"
+
+
+def reject_async(predicate: object) -> None:
+    """Refuse an async ``exempt`` predicate where only a sync one can be called.
+
+    Its coroutine would be truthy, so it would silently exempt every request.
+    """
+    if inspect.iscoroutinefunction(predicate):
+        raise TypeError(f"exempt must be a regular function, got the async {predicate!r}")

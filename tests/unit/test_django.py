@@ -58,6 +58,10 @@ class AsyncView(View):
         return HttpResponse("async class")
 
 
+async def async_predicate(request: HttpRequest) -> bool:
+    return False
+
+
 def plain(request: HttpRequest) -> HttpResponse:
     return HttpResponse("plain")
 
@@ -194,6 +198,7 @@ class TestMiddleware:
             ({"LIMITER": LIMITER}, "RATES"),
             ({"LIMITER": Limiter(), "RATES": "1/s"}, "SyncLimiter"),
             ({"LIMITER": LIMITER, "RATES": "1/s", "COST": 2}, "could never pass"),
+            ({"LIMITER": LIMITER, "RATES": "1/s", "EXEMPT": async_predicate}, "async"),
         ],
     )
     def test_configuration_errors(self, config: dict[str, object], message: str) -> None:

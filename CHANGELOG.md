@@ -16,6 +16,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   over once after the upgrade.
 - The Django `rate_limit` decorator works on async class-based views on Python 3.10 and
   3.11, where every request failed with an `AttributeError`.
+- An async `exempt` predicate no longer disables the limit. The Starlette middleware awaits
+  it; the Flask extension and the Django middleware, which cannot, reject it at startup.
 
 ## [0.1.3] - 2026-12-21
 
