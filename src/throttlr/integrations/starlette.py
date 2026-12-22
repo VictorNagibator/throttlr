@@ -32,12 +32,22 @@ from throttlr._ip import ip_key, validate_prefixes
 from throttlr.headers import HeaderStyle
 from throttlr.limiter import Limiter, RateSpec, _normalize_rates
 
-__all__ = ["CostFunc", "KeyFunc", "RateLimitMiddleware", "by_header", "by_ip", "by_network"]
+__all__ = [
+    "CostFunc",
+    "ExemptFunc",
+    "KeyFunc",
+    "RateLimitMiddleware",
+    "by_header",
+    "by_ip",
+    "by_network",
+]
 
 #: Derives the limiter key from a request; may be sync or async.
 KeyFunc: TypeAlias = Callable[[Request], "str | Awaitable[str]"]
 #: Derives the cost of a request (e.g. from its body size); may be sync or async.
 CostFunc: TypeAlias = Callable[[Request], "int | Awaitable[int]"]
+#: Tells whether a request is not limited; may be sync or async.
+ExemptFunc: TypeAlias = Callable[[Request], "bool | Awaitable[bool]"]
 
 T = TypeVar("T")
 
@@ -146,7 +156,7 @@ class RateLimitMiddleware:
         rates: Rate specification, e.g. ``"100/minute"`` or ``"10/s; 1000/day"``.
         key: Key function. Defaults to :func:`by_ip`.
         cost: Fixed cost, or a function computing it from the request.
-        exempt: Optional predicate; matching requests are not limited
+        exempt: Optional predicate, sync or async; matching requests are not limited
             (health checks, metrics endpoints...).
         headers: Header style, see :mod:`throttlr.headers`.
 
@@ -167,7 +177,7 @@ class RateLimitMiddleware:
         rates: RateSpec,
         key: KeyFunc = by_ip,
         cost: int | CostFunc = 1,
-        exempt: Callable[[Request], bool] | None = None,
+        exempt: ExemptFunc | None = None,
         headers: HeaderStyle = "ietf",
     ) -> None:
         self._app = app
@@ -186,7 +196,7 @@ class RateLimitMiddleware:
             return
 
         request = Request(scope)
-        if self._exempt is not None and self._exempt(request):
+        if self._exempt is not None and await _resolve(self._exempt, request):
             await self._app(scope, receive, send)
             return
 

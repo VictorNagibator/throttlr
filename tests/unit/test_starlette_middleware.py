@@ -73,6 +73,16 @@ async def test_exempt_requests_are_not_counted(limiter: Limiter) -> None:
         assert (await client.get("/")).status_code == 200
 
 
+async def test_async_exempt_predicate(limiter: Limiter) -> None:
+    async def is_health(request: Request) -> bool:
+        return request.url.path == "/health"
+
+    app = make_app(limiter, rates="1/minute", exempt=is_health)
+    async with client_for(app) as client:
+        assert [(await client.get("/health")).status_code for _ in range(3)] == [200] * 3
+        assert [(await client.get("/")).status_code for _ in range(2)] == [200, 429]
+
+
 async def test_dynamic_cost(limiter: Limiter) -> None:
     app = make_app(limiter, rates="10/minute", cost=lambda r: int(r.headers.get("x-cost", "1")))
     async with client_for(app) as client:

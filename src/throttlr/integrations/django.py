@@ -44,7 +44,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.utils.module_loading import import_string
 
-from throttlr._http import SyncPolicy, add_missing, header_key, route_method
+from throttlr._http import SyncPolicy, add_missing, header_key, reject_async, route_method
 from throttlr._ip import ip_key, validate_prefixes
 from throttlr.headers import HeaderStyle
 from throttlr.limiter import RateSpec, _normalize_rates
@@ -268,8 +268,9 @@ class RateLimitMiddleware:
         except KeyError as exc:
             raise ImproperlyConfigured(f"settings.THROTTLR needs {exc.args[0]!r}") from None
         cost = config.get("COST", 1)
-        exempt = config.get("EXEMPT")
+        exempt = _load(config.get("EXEMPT"))
         try:
+            reject_async(exempt)
             self._policy = SyncPolicy(
                 limiter,
                 _normalize_rates([rates]),
@@ -279,9 +280,7 @@ class RateLimitMiddleware:
             )
         except (TypeError, ValueError) as exc:
             raise ImproperlyConfigured(f"settings.THROTTLR is invalid: {exc}") from exc
-        self._exempt: Callable[[HttpRequest], bool] | None = (
-            None if exempt is None else _load(exempt)
-        )
+        self._exempt: Callable[[HttpRequest], bool] | None = exempt
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
         """Handle one request."""
