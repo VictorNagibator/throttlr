@@ -210,9 +210,18 @@ def rate_limit(
 
 
 def _route_id(request: HttpRequest) -> str:
-    """``METHOD pattern`` of the resolved URL, or the raw path as a fallback."""
+    """``METHOD pattern`` of the resolved URL, or the raw path as a fallback.
+
+    The fallback is for requests that Django did not route (a view called
+    directly). An *empty* pattern is not such a case: ``re_path("", view)``
+    matches every URL, so its path would give the client a fresh quota for
+    each one. The view's name stands in for it.
+    """
     match = request.resolver_match
-    route = match.route if match is not None and match.route else request.path
+    if match is None or match.route is None:
+        route = request.path
+    else:
+        route = match.route or f"[{match.view_name}]"
     return f"{route_method(request.method or '')} {route}"
 
 
