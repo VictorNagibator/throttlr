@@ -45,6 +45,20 @@ with the traceback.
     milliseconds) for both are still advisable. A client you build yourself and
     pass to `RedisBackend(...)` is used as is: set the timeouts on it.
 
+!!! warning "Turn off retries on a client you build yourself"
+    Since redis-py 6, `Redis(host=...)` retries a failed command by default (10
+    times in 8.2, with growing pauses). The failure policy then waits for all
+    the retries, and if only the reply was lost, each one charges the request
+    again. `from_url` does not retry. For your own client, say so:
+
+    ```python
+    from redis.asyncio import Redis
+    from redis.asyncio.retry import Retry
+    from redis.backoff import NoBackoff
+
+    client = Redis(host="localhost", socket_timeout=0.5, retry=Retry(NoBackoff(), 0))
+    ```
+
 ## The circuit breaker
 
 When Redis is down, every request that still tries it waits for a timeout,

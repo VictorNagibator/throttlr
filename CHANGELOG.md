@@ -20,6 +20,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   it; the Flask extension and the Django middleware, which cannot, reject it at startup.
 - `RedisBackend.from_url` accepts `clear_pattern`. It was passed on to redis-py, and the
   first call failed with a `TypeError`.
+- `RedisBackend.from_url` tells redis-py explicitly not to retry commands on a single
+  server: a retry after a lost reply charges a request twice. The guide now warns that a
+  client built with `Redis(host=...)` does retry by default since redis-py 6.
 
 ## [0.1.3] - 2026-12-21
 

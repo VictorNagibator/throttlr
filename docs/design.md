@@ -141,6 +141,12 @@ backend and probes it periodically.
   is left to redis-py: versions 5 to 7 reuse `socket_timeout` for it, which a
   5 s default would silently lengthen. A client passed to the constructor is
   left untouched.
+* Scripts are not idempotent: if a reply is lost after Redis ran the script, a
+  retry charges again. `from_url` therefore pins redis-py to no retries on a
+  single server, unless the caller sets a retry option. `Redis(host=...)`
+  retries by default since redis-py 6, which the guide warns about; a borrowed
+  client is not changed. A cluster client keeps its retries, because it needs
+  them to follow a failover, at the price of a rare double charge.
 * The HTTP integrations send no quota headers for a degraded result (they
   would be invented) but keep `429` with `Retry-After` for a degraded denial.
 * Reservations: a fail-open reservation charged nothing, so its `commit()` is
