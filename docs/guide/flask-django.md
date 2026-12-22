@@ -5,8 +5,9 @@ JSON response, `{"detail": "Too Many Requests"}`, with `Retry-After`.
 Admitted requests get the [rate limit headers](fastapi.md#responses),
 and the view can read the decision. The key functions are the same as for
 [FastAPI](fastapi.md#keys-who-is-limited): `by_ip` (the default, which keys
-IPv6 clients by their `/64`), `by_network` and `by_header`. In shadow mode,
-every request goes through without headers.
+IPv6 clients by their `/64`), `by_network` and `by_header` (which
+[trusts the header](fastapi.md#keys-who-is-limited): add a limit by IP if unknown
+API keys can reach it). In shadow mode, every request goes through without headers.
 
 ## Cost from the request
 
